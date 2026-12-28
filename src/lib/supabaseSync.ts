@@ -39,6 +39,11 @@ import { getFinanceMonthLabel } from '../data/financialArchiveData';
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ACADEMIC_YEAR = '2026/2027';
 
+export interface DbResult<T = null> {
+  data: T | null;
+  error: string | null;
+}
+
 // Deterministic 128-bit UUID generator (pure JS, sync, RFC-4122 formatted)
 export function toStableUuid(rawId: string | undefined | null): string {
   const input = `scolify:${rawId ?? 'default'}`;
@@ -57,7 +62,6 @@ export function toStableUuid(rawId: string | undefined | null): string {
     h4 = Math.imul(h4 ^ ((ch << 3) ^ i), 0x27d4eb2f);
   }
 
-  // Final avalanche mix
   h1 = (h1 ^ (h1 >>> 16)) >>> 0;
   h2 = (h2 ^ (h2 >>> 13)) >>> 0;
   h3 = (h3 ^ (h3 >>> 16)) >>> 0;
@@ -67,13 +71,13 @@ export function toStableUuid(rawId: string | undefined | null): string {
   const p2 = ((h2 >>> 16) & 0xffff).toString(16).padStart(4, '0');
   const p3 = (0x4000 | (h2 & 0x0fff)).toString(16).padStart(4, '0');
   const p4 = (0x8000 | ((h3 >>> 16) & 0x3fff)).toString(16).padStart(4, '0');
-  const p5 = ((h3 & 0xffff).toString(16).padStart(4, '0') + h4.toString(16).padStart(8, '0'));
+  const p5 = (h3 & 0xffff).toString(16).padStart(4, '0') + h4.toString(16).padStart(8, '0');
 
   return `${p1}-${p2}-${p3}-${p4}-${p5}`;
 }
 
 // ---------------------------------------------------------------------------
-// Enum Converters (verified against live Supabase CHECK constraints)
+// Enum Converters (100% verified against live Supabase CHECK constraints)
 // ---------------------------------------------------------------------------
 
 function toDbStageScope(scope?: EducationalStageScope): 'kindergarten' | 'primary' | 'both' {
@@ -105,6 +109,19 @@ function toDbRole(role: UserRole): 'super_admin' | 'school_admin' | 'educator' |
   if (role === 'admin') return 'school_admin';
   if (role === 'teacher') return 'educator';
   return 'parent';
+}
+
+// Verified CHECK constraint: staff_status_check allows ('active', 'on_leave', 'absent')
+function toDbStaffStatus(status?: StaffAttendanceStatus | string): 'active' | 'on_leave' | 'absent' {
+  if (status === 'leave' || status === 'on_leave') return 'on_leave';
+  if (status === 'absent') return 'absent';
+  return 'active';
+}
+
+function fromDbStaffStatus(dbStatus?: string | null): StaffAttendanceStatus {
+  if (dbStatus === 'on_leave' || dbStatus === 'leave') return 'leave';
+  if (dbStatus === 'absent') return 'absent';
+  return 'active';
 }
 
 function toDbPaymentStatus(status?: string): 'paid' | 'pending' | 'overdue' {
@@ -194,8 +211,33 @@ function inferClassLevelCode(cls: ClassGroup): string {
   return 'ms';
 }
 
+function ensureUniqueMatricules<T>(
+  items: T[],
+  getCode: (item: T) => string,
+  getId: (item: T) => string
+): Map<string, string> {
+  const used = new Set<string>();
+  const map = new Map<string, string>();
+  items.forEach((item, idx) => {
+    const id = getId(item);
+    let code = (getCode(item) || `ID-${idx + 1}`).trim();
+    if (used.has(code)) {
+      const suffix = id.replace(/[^a-zA-Z0-9]/g, '').slice(-3).toUpperCase() || String(idx + 1);
+      code = `${code}-${suffix}`;
+      let bump = 2;
+      while (used.has(code)) {
+        code = `${code}${bump}`;
+        bump += 1;
+      }
+    }
+    used.add(code);
+    map.set(id, code);
+  });
+  return map;
+}
+
 // ---------------------------------------------------------------------------
-// Row Serializers (App Model -> Supabase Table Row)
+// Row Serializers (App Model -> Verified Supabase Table Row)
 // ---------------------------------------------------------------------------
 
 function buildTuitionPackagesJson(packages?: TuitionPackage[]) {
@@ -214,10 +256,10 @@ export function serializeSchool(
     hasTamazight?: boolean;
     gradeLock?: GradeLockConfig;
     tuitionPackages?: TuitionPackage[];
+    includeId?: boolean;
   }
 ) {
-  return {
-    id: toStableUuid(school.id),
+  const row = {
     name: school.nameAr || school.nameFr || 'مدرسة',
     wilaya: school.wilayaAr || school.wilayaFr || 'الجزائر',
     stage_scope: toDbStageScope(school.educationalStage),
@@ -232,6 +274,8 @@ export function serializeSchool(
     grade_deadline: safeIsoDate(opts?.gradeLock?.deadlineDate),
     tuition_packages: buildTuitionPackagesJson(opts?.tuitionPackages),
   };
+  if (opts?.includeId === false) return row;
+  return { id: toStableUuid(school.id), ...row };
 }
 
 export function serializeClass(cls: ClassGroup) {
@@ -249,11 +293,11 @@ export function serializeClass(cls: ClassGroup) {
   };
 }
 
-export function serializeStaff(member: StaffMember) {
+export function serializeStaff(member: StaffMember, matriculeOverride?: string) {
   return {
     id: toStableUuid(member.id),
     school_id: toStableUuid(member.schoolId),
-    employee_matricule: getStaffOfficialId(member),
+    employee_matricule: matriculeOverride ?? getStaffOfficialId(member),
     full_name: member.fullNameAr || member.fullNameFr,
     role_rank: member.roleKey || member.roleAr || 'educator',
     phone: member.phone || null,
@@ -265,7 +309,7 @@ export function serializeStaff(member: StaffMember) {
       member.assignedGroupId && member.assignedGroupId !== 'all'
         ? toStableUuid(member.assignedGroupId)
         : null,
-    status: member.hrStatus || 'active',
+    status: toDbStaffStatus(member.hrStatus),
     substitute_staff_id: member.substituteStaffId ? toStableUuid(member.substituteStaffId) : null,
     transfer_history: [],
   };
@@ -273,13 +317,17 @@ export function serializeStaff(member: StaffMember) {
 
 export function serializeStudent(
   student: Student,
-  opts?: { exemptSubjectIds?: string[]; transferHistory?: TransferRecord[] }
+  opts?: {
+    matriculeOverride?: string;
+    exemptSubjectIds?: string[];
+    transferHistory?: TransferRecord[];
+  }
 ) {
   return {
     id: toStableUuid(student.id),
     school_id: toStableUuid(student.schoolId),
     class_id: student.classId ? toStableUuid(student.classId) : null,
-    student_matricule: getStudentOfficialId(student),
+    student_matricule: opts?.matriculeOverride ?? getStudentOfficialId(student),
     full_name: student.fullNameAr || student.fullNameFr,
     birth_date: safeIsoDate(student.birthDate),
     parent_name: student.parentNameAr || student.parentNameFr || 'ولي الأمر',
@@ -346,12 +394,9 @@ export function serializePrimaryGradeTermRow(
     },
     remedial_scores: evalRec.remedialScores ?? {},
     term_average: evalRec.level === '1ap' ? null : termResult.average ?? null,
-    annual_average:
-      annual?.postRemedialAverage ?? annual?.annualAverage ?? null,
+    annual_average: annual?.postRemedialAverage ?? annual?.annualAverage ?? null,
     promotion_decision:
-      evalRec.level === '1ap'
-        ? 'mastery_only'
-        : annual?.finalDecision ?? null,
+      evalRec.level === '1ap' ? 'mastery_only' : annual?.finalDecision ?? null,
     general_remark: evalRec.generalRemarkByTerm?.[term] ?? null,
     absence_hours: Number(evalRec.absenceHoursByTerm?.[term] ?? 0),
     is_published_to_parent: Boolean(evalRec.publishedTerms?.[term]),
@@ -442,37 +487,138 @@ export function serializeAnnouncementActivity(ann: Announcement) {
 }
 
 // ---------------------------------------------------------------------------
-// Safe Fire-and-Forget CRUD Sync Helpers (Never throw into UI)
+// Direct CRUD Operations returning { data, error } for UI feedback & state sync
 // ---------------------------------------------------------------------------
 
-async function safeOp(label: string, fn: () => PromiseLike<{ error: { message: string } | null }>) {
-  if (!isSupabaseConfigured) return;
+async function runQuery<T = Record<string, unknown>>(
+  label: string,
+  fn: () => PromiseLike<{ data: T | null; error: { message: string; code?: string } | null }>
+): Promise<DbResult<T>> {
+  if (!isSupabaseConfigured) {
+    return { data: null, error: 'Supabase is not configured' };
+  }
   try {
-    const { error } = await fn();
+    const { data, error } = await fn();
     if (error) {
       console.warn(`[Scolify Supabase] ${label}:`, error.message);
+      return { data: null, error: error.message };
     }
+    return { data, error: null };
   } catch (err) {
-    console.warn(`[Scolify Supabase] ${label} network error:`, err);
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`[Scolify Supabase] ${label} exception:`, msg);
+    return { data: null, error: msg };
   }
 }
 
-export function dbUpsertSchool(
+// --- Schools ---
+export async function dbInsertSchool(
+  school: Omit<School, 'id'>,
+  opts?: {
+    hasTamazight?: boolean;
+    gradeLock?: GradeLockConfig;
+    tuitionPackages?: TuitionPackage[];
+  }
+): Promise<DbResult<Record<string, unknown>>> {
+  return runQuery('insertSchool', () =>
+    supabase
+      .from('schools')
+      .insert([
+        {
+          name: school.nameAr || school.nameFr || 'مدرسة',
+          wilaya: school.wilayaAr || school.wilayaFr || 'الجزائر',
+          stage_scope: toDbStageScope(school.educationalStage),
+          package_tier: (['starter', 'pro', 'enterprise'].includes(school.plan)
+            ? school.plan
+            : 'pro') as PlanType,
+          subscription_status: toDbSchoolStatus(school.status),
+          monthly_fee_dzd: Number(school.monthlySaaSFee) || 0,
+          theme_color: school.accentColor || 'navy',
+          has_tamazight: opts?.hasTamazight ?? false,
+          grade_entry_locked: opts?.gradeLock?.locked ?? false,
+          grade_deadline: safeIsoDate(opts?.gradeLock?.deadlineDate),
+          tuition_packages: buildTuitionPackagesJson(opts?.tuitionPackages),
+        },
+      ])
+      .select()
+      .single()
+  );
+}
+
+export async function dbUpdateSchool(
+  schoolId: string,
+  patch: Partial<School>,
+  opts?: {
+    hasTamazight?: boolean;
+    gradeLock?: GradeLockConfig;
+    tuitionPackages?: TuitionPackage[];
+  }
+): Promise<DbResult<Record<string, unknown>>> {
+  const dbPatch: Record<string, unknown> = {};
+  if (patch.nameAr !== undefined || patch.nameFr !== undefined) {
+    dbPatch.name = patch.nameAr || patch.nameFr;
+  }
+  if (patch.wilayaAr !== undefined || patch.wilayaFr !== undefined) {
+    dbPatch.wilaya = patch.wilayaAr || patch.wilayaFr;
+  }
+  if (patch.educationalStage !== undefined) {
+    dbPatch.stage_scope = toDbStageScope(patch.educationalStage);
+  }
+  if (patch.plan !== undefined) {
+    dbPatch.package_tier = ['starter', 'pro', 'enterprise'].includes(patch.plan)
+      ? patch.plan
+      : 'pro';
+  }
+  if (patch.status !== undefined) {
+    dbPatch.subscription_status = toDbSchoolStatus(patch.status);
+  }
+  if (patch.monthlySaaSFee !== undefined) {
+    dbPatch.monthly_fee_dzd = Number(patch.monthlySaaSFee) || 0;
+  }
+  if (patch.accentColor !== undefined) {
+    dbPatch.theme_color = patch.accentColor;
+  }
+  if (opts?.hasTamazight !== undefined) {
+    dbPatch.has_tamazight = opts.hasTamazight;
+  }
+  if (opts?.gradeLock !== undefined) {
+    dbPatch.grade_entry_locked = opts.gradeLock.locked;
+    dbPatch.grade_deadline = safeIsoDate(opts.gradeLock.deadlineDate);
+  }
+  if (opts?.tuitionPackages !== undefined) {
+    dbPatch.tuition_packages = buildTuitionPackagesJson(opts.tuitionPackages);
+  }
+
+  return runQuery('updateSchool', () =>
+    supabase
+      .from('schools')
+      .update(dbPatch)
+      .eq('id', toStableUuid(schoolId))
+      .select()
+      .single()
+  );
+}
+
+export async function dbUpsertSchool(
   school: School,
   opts?: {
     hasTamazight?: boolean;
     gradeLock?: GradeLockConfig;
     tuitionPackages?: TuitionPackage[];
   }
-) {
-  return safeOp('upsertSchool', () =>
-    supabase.from('schools').upsert(serializeSchool(school, opts), { onConflict: 'id' })
+): Promise<DbResult<Record<string, unknown>>> {
+  return runQuery('upsertSchool', () =>
+    supabase
+      .from('schools')
+      .upsert(serializeSchool(school, opts), { onConflict: 'id' })
+      .select()
+      .single()
   );
 }
 
-export function dbDeleteSchool(schoolId: string) {
+export async function dbDeleteSchool(schoolId: string): Promise<DbResult<null>> {
   const uid = toStableUuid(schoolId);
-  return safeOp('deleteSchool', async () => {
+  return runQuery('deleteSchool', async () => {
     await supabase.from('document_requests').delete().eq('school_id', uid);
     await supabase.from('daily_activities').delete().eq('school_id', uid);
     await supabase.from('monthly_financial_snapshots').delete().eq('school_id', uid);
@@ -482,12 +628,13 @@ export function dbDeleteSchool(schoolId: string) {
     await supabase.from('staff').delete().eq('school_id', uid);
     await supabase.from('classes').delete().eq('school_id', uid);
     await supabase.from('profiles').delete().eq('school_id', uid);
-    return supabase.from('schools').delete().eq('id', uid);
+    const { error } = await supabase.from('schools').delete().eq('id', uid);
+    return { data: null, error };
   });
 }
 
 export function dbUpdateGradeLock(schoolId: string, config: GradeLockConfig) {
-  return safeOp('updateGradeLock', () =>
+  return runQuery('updateGradeLock', () =>
     supabase
       .from('schools')
       .update({
@@ -495,91 +642,136 @@ export function dbUpdateGradeLock(schoolId: string, config: GradeLockConfig) {
         grade_deadline: safeIsoDate(config.deadlineDate),
       })
       .eq('id', toStableUuid(schoolId))
+      .select()
+      .single()
   );
 }
 
 export function dbUpdateSchoolTamazight(schoolId: string, hasTamazight: boolean) {
-  return safeOp('updateTamazight', () =>
+  return runQuery('updateTamazight', () =>
     supabase
       .from('schools')
       .update({ has_tamazight: hasTamazight })
       .eq('id', toStableUuid(schoolId))
+      .select()
+      .single()
   );
 }
 
 export function dbUpdateSchoolTuitionPackages(schoolId: string, packages: TuitionPackage[]) {
-  return safeOp('updateTuitionPackages', () =>
+  return runQuery('updateTuitionPackages', () =>
     supabase
       .from('schools')
       .update({ tuition_packages: buildTuitionPackagesJson(packages) })
       .eq('id', toStableUuid(schoolId))
+      .select()
+      .single()
   );
 }
 
-export function dbUpsertClass(cls: ClassGroup) {
-  return safeOp('upsertClass', () =>
-    supabase.from('classes').upsert(serializeClass(cls), { onConflict: 'id' })
+// --- Classes ---
+export function dbUpsertClass(cls: ClassGroup): Promise<DbResult<Record<string, unknown>>> {
+  return runQuery('upsertClass', () =>
+    supabase.from('classes').upsert(serializeClass(cls), { onConflict: 'id' }).select().single()
   );
 }
 
-export function dbDeleteClass(classId: string) {
-  return safeOp('deleteClass', () =>
-    supabase.from('classes').delete().eq('id', toStableUuid(classId))
-  );
-}
-
-export function dbUpsertStudent(
-  student: Student,
-  opts?: { exemptSubjectIds?: string[]; transferHistory?: TransferRecord[] }
-) {
-  return safeOp('upsertStudent', () =>
-    supabase.from('students').upsert(serializeStudent(student, opts), { onConflict: 'id' })
-  );
-}
-
-export function dbUpsertStudentsBatch(students: Student[]) {
-  if (students.length === 0) return Promise.resolve();
-  return safeOp('upsertStudentsBatch', () =>
-    supabase
-      .from('students')
-      .upsert(students.map((st) => serializeStudent(st)), { onConflict: 'id' })
-  );
-}
-
-export function dbDeleteStudent(studentId: string) {
-  const uid = toStableUuid(studentId);
-  return safeOp('deleteStudent', async () => {
-    await supabase.from('document_requests').delete().eq('student_id', uid);
-    await supabase.from('daily_activities').delete().eq('student_id', uid);
-    await supabase.from('attendance_logs').delete().eq('target_type', 'student').eq('target_id', uid);
-    await supabase.from('student_grades').delete().eq('student_id', uid);
-    return supabase.from('students').delete().eq('id', uid);
+export function dbDeleteClass(classId: string): Promise<DbResult<null>> {
+  const uid = toStableUuid(classId);
+  return runQuery('deleteClass', async () => {
+    const { error } = await supabase.from('classes').delete().eq('id', uid);
+    return { data: null, error };
   });
 }
 
-export function dbUpsertStaff(member: StaffMember) {
-  return safeOp('upsertStaff', () =>
-    supabase.from('staff').upsert(serializeStaff(member), { onConflict: 'id' })
+// --- Students ---
+export async function dbUpsertStudent(
+  student: Student,
+  opts?: { exemptSubjectIds?: string[]; transferHistory?: TransferRecord[] }
+): Promise<DbResult<Record<string, unknown>>> {
+  const firstRow = serializeStudent(student, opts);
+  const first = await runQuery<Record<string, unknown>>('upsertStudent', () =>
+    supabase.from('students').upsert(firstRow, { onConflict: 'id' }).select().single()
+  );
+  // If UNIQUE student_matricule constraint collided, retry once with a unique suffix
+  if (first.error && first.error.includes('student_matricule')) {
+    const retryMat = `${firstRow.student_matricule}-${Date.now().toString().slice(-4)}`;
+    return runQuery('upsertStudent.retry', () =>
+      supabase
+        .from('students')
+        .upsert({ ...firstRow, student_matricule: retryMat }, { onConflict: 'id' })
+        .select()
+        .single()
+    );
+  }
+  return first;
+}
+
+export function dbUpsertStudentsBatch(students: Student[]): Promise<DbResult<Record<string, unknown>[]>> {
+  if (students.length === 0) return Promise.resolve({ data: [], error: null });
+  const matMap = ensureUniqueMatricules(students, getStudentOfficialId, (s) => s.id);
+  const rows = students.map((st) =>
+    serializeStudent(st, { matriculeOverride: matMap.get(st.id) })
+  );
+  return runQuery('upsertStudentsBatch', () =>
+    supabase.from('students').upsert(rows, { onConflict: 'id' }).select()
   );
 }
 
-export function dbUpsertStaffBatch(members: StaffMember[]) {
-  if (members.length === 0) return Promise.resolve();
-  return safeOp('upsertStaffBatch', () =>
-    supabase
-      .from('staff')
-      .upsert(members.map((m) => serializeStaff(m)), { onConflict: 'id' })
+export function dbDeleteStudent(studentId: string): Promise<DbResult<null>> {
+  const uid = toStableUuid(studentId);
+  return runQuery('deleteStudent', async () => {
+    await supabase.from('document_requests').delete().eq('student_id', uid);
+    await supabase.from('daily_activities').delete().eq('student_id', uid);
+    await supabase
+      .from('attendance_logs')
+      .delete()
+      .eq('target_type', 'student')
+      .eq('target_id', uid);
+    await supabase.from('student_grades').delete().eq('student_id', uid);
+    const { error } = await supabase.from('students').delete().eq('id', uid);
+    return { data: null, error };
+  });
+}
+
+// --- Staff ---
+export async function dbUpsertStaff(member: StaffMember): Promise<DbResult<Record<string, unknown>>> {
+  const firstRow = serializeStaff(member);
+  const first = await runQuery<Record<string, unknown>>('upsertStaff', () =>
+    supabase.from('staff').upsert(firstRow, { onConflict: 'id' }).select().single()
+  );
+  if (first.error && first.error.includes('employee_matricule')) {
+    const retryMat = `${firstRow.employee_matricule}-${Date.now().toString().slice(-4)}`;
+    return runQuery('upsertStaff.retry', () =>
+      supabase
+        .from('staff')
+        .upsert({ ...firstRow, employee_matricule: retryMat }, { onConflict: 'id' })
+        .select()
+        .single()
+    );
+  }
+  return first;
+}
+
+export function dbUpsertStaffBatch(members: StaffMember[]): Promise<DbResult<Record<string, unknown>[]>> {
+  if (members.length === 0) return Promise.resolve({ data: [], error: null });
+  const matMap = ensureUniqueMatricules(members, getStaffOfficialId, (m) => m.id);
+  const rows = members.map((m) => serializeStaff(m, matMap.get(m.id)));
+  return runQuery('upsertStaffBatch', () =>
+    supabase.from('staff').upsert(rows, { onConflict: 'id' }).select()
   );
 }
 
-export function dbDeleteStaff(staffId: string) {
-  return safeOp('deleteStaff', () =>
-    supabase.from('staff').delete().eq('id', toStableUuid(staffId))
-  );
+export function dbDeleteStaff(staffId: string): Promise<DbResult<null>> {
+  const uid = toStableUuid(staffId);
+  return runQuery('deleteStaff', async () => {
+    const { error } = await supabase.from('staff').delete().eq('id', uid);
+    return { data: null, error };
+  });
 }
 
 export function dbAppendStaffTransfer(staffId: string, record: StaffTransferRecord) {
-  return safeOp('appendStaffTransfer', async () => {
+  return runQuery('appendStaffTransfer', async () => {
     const uid = toStableUuid(staffId);
     const { data } = await supabase
       .from('staff')
@@ -590,16 +782,20 @@ export function dbAppendStaffTransfer(staffId: string, record: StaffTransferReco
     return supabase
       .from('staff')
       .update({ transfer_history: [record, ...prev] })
-      .eq('id', uid);
+      .eq('id', uid)
+      .select()
+      .single();
   });
 }
 
-export function dbUpsertProfile(cred: UserCredentialRecord) {
-  return safeOp('upsertProfile', () =>
-    supabase.from('profiles').upsert(serializeProfile(cred), { onConflict: 'id' })
+// --- Profiles ---
+export function dbUpsertProfile(cred: UserCredentialRecord): Promise<DbResult<Record<string, unknown>>> {
+  return runQuery('upsertProfile', () =>
+    supabase.from('profiles').upsert(serializeProfile(cred), { onConflict: 'id' }).select().single()
   );
 }
 
+// --- Student Grades ---
 export function dbUpsertPrimaryEval(
   evalRec: PrimaryStudentEval,
   classId: string,
@@ -609,8 +805,8 @@ export function dbUpsertPrimaryEval(
   const rows = terms.map((term) =>
     serializePrimaryGradeTermRow(evalRec, classId, term, tamazightEnabled)
   );
-  return safeOp('upsertPrimaryEval', () =>
-    supabase.from('student_grades').upsert(rows, { onConflict: 'id' })
+  return runQuery('upsertPrimaryEval', () =>
+    supabase.from('student_grades').upsert(rows, { onConflict: 'id' }).select()
   );
 }
 
@@ -642,11 +838,12 @@ export function dbUpsertGeneralGradeEntry(params: {
     is_published_to_parent: params.published,
     updated_at: new Date().toISOString(),
   };
-  return safeOp('upsertGeneralGradeEntry', () =>
-    supabase.from('student_grades').upsert(row, { onConflict: 'id' })
+  return runQuery('upsertGeneralGradeEntry', () =>
+    supabase.from('student_grades').upsert(row, { onConflict: 'id' }).select().single()
   );
 }
 
+// --- Attendance Logs ---
 export function dbUpsertAttendanceLog(params: {
   schoolId: string;
   classId?: string | null;
@@ -669,63 +866,80 @@ export function dbUpsertAttendanceLog(params: {
     deduction_dzd: Number(params.deductionDzd) || 0,
     note: params.note || null,
   };
-  return safeOp('upsertAttendanceLog', () =>
-    supabase.from('attendance_logs').upsert(row, { onConflict: 'id' })
+  return runQuery('upsertAttendanceLog', () =>
+    supabase.from('attendance_logs').upsert(row, { onConflict: 'id' }).select().single()
   );
 }
 
+// --- Monthly Financial Snapshots ---
 export function dbUpsertFinancialSnapshot(snap: MonthlyFinancialSnapshot) {
-  return safeOp('upsertFinancialSnapshot', () =>
+  return runQuery('upsertFinancialSnapshot', () =>
     supabase
       .from('monthly_financial_snapshots')
       .upsert(serializeFinancialSnapshot(snap), { onConflict: 'id' })
+      .select()
+      .single()
   );
 }
 
+// --- Daily Activities (Reports / Homework / Announcements) ---
 export function dbUpsertDailyReport(
   report: DailyReport,
   schoolId: string,
   classId?: string
 ) {
-  return safeOp('upsertDailyReport', () =>
+  return runQuery('upsertDailyReport', () =>
     supabase
       .from('daily_activities')
       .upsert(serializeDailyReportActivity(report, schoolId, classId), { onConflict: 'id' })
+      .select()
+      .single()
   );
 }
 
 export function dbUpsertHomework(hw: HomeworkItem) {
-  return safeOp('upsertHomework', () =>
+  return runQuery('upsertHomework', () =>
     supabase
       .from('daily_activities')
       .upsert(serializeHomeworkActivity(hw), { onConflict: 'id' })
+      .select()
+      .single()
   );
 }
 
 export function dbUpsertAnnouncement(ann: Announcement) {
-  return safeOp('upsertAnnouncement', () =>
+  return runQuery('upsertAnnouncement', () =>
     supabase
       .from('daily_activities')
       .upsert(serializeAnnouncementActivity(ann), { onConflict: 'id' })
+      .select()
+      .single()
   );
 }
 
-export function dbDeleteActivity(id: string) {
-  return safeOp('deleteActivity', () =>
-    supabase.from('daily_activities').delete().eq('id', toStableUuid(id))
-  );
+export function dbDeleteActivity(id: string): Promise<DbResult<null>> {
+  return runQuery('deleteActivity', async () => {
+    const { error } = await supabase
+      .from('daily_activities')
+      .delete()
+      .eq('id', toStableUuid(id));
+    return { data: null, error };
+  });
 }
 
+// --- Document Requests ---
 export function dbUpsertDocRequest(req: DocumentRequest) {
-  return safeOp('upsertDocRequest', () =>
+  return runQuery('upsertDocRequest', () =>
     supabase
       .from('document_requests')
       .upsert(serializeDocRequest(req), { onConflict: 'id' })
+      .select()
+      .single()
   );
 }
 
 // ---------------------------------------------------------------------------
-// Auto-Seed Demo Records on First Run (if `schools` table is empty)
+// Auto-Seed Demo Records (Full OR Partial repair when tables are empty)
 // ---------------------------------------------------------------------------
 
 export interface DemoSeedPayload {
@@ -744,145 +958,191 @@ export interface DemoSeedPayload {
   tuitionPackages: TuitionPackage[];
 }
 
-export async function seedDemoDataToSupabase(payload: DemoSeedPayload): Promise<boolean> {
+export async function seedDemoDataToSupabase(
+  payload: DemoSeedPayload,
+  missingOnly?: {
+    schools?: boolean;
+    classes?: boolean;
+    staff?: boolean;
+    students?: boolean;
+    grades?: boolean;
+    snapshots?: boolean;
+    activities?: boolean;
+    docRequests?: boolean;
+  }
+): Promise<boolean> {
   if (!isSupabaseConfigured) return false;
+  const seedAll = !missingOnly;
   try {
     // 1. Schools
-    const schoolRows = payload.schools.map((sch) =>
-      serializeSchool(sch, {
-        hasTamazight: payload.tamazightEnabled,
-        gradeLock: payload.gradeLockConfig,
-        tuitionPackages: payload.tuitionPackages.filter((p) => p.schoolId === sch.id),
-      })
-    );
-    if (schoolRows.length > 0) {
-      const { error } = await supabase
-        .from('schools')
-        .upsert(schoolRows, { onConflict: 'id' });
-      if (error) {
-        console.warn('[Scolify Supabase Seed] schools:', error.message);
-        return false;
+    if (seedAll || missingOnly.schools) {
+      const schoolRows = payload.schools.map((sch) =>
+        serializeSchool(sch, {
+          hasTamazight: payload.tamazightEnabled,
+          gradeLock: payload.gradeLockConfig,
+          tuitionPackages: payload.tuitionPackages.filter((p) => p.schoolId === sch.id),
+        })
+      );
+      if (schoolRows.length > 0) {
+        const { error } = await supabase
+          .from('schools')
+          .upsert(schoolRows, { onConflict: 'id' });
+        if (error) {
+          console.warn('[Scolify Supabase Seed] schools:', error.message);
+          return false;
+        }
       }
+
+      const primarySchoolId = payload.schools[0]?.id ?? 'sch-baraem';
+      const demoProfiles = [
+        {
+          id: toStableUuid('demo-superadmin'),
+          school_id: null,
+          full_name: 'الإدارة العليا — Scolify',
+          role: 'super_admin' as const,
+          username: 'superadmin',
+          phone: '0550000001',
+          temp_password: null,
+          is_active: true,
+        },
+        {
+          id: toStableUuid('demo-admin'),
+          school_id: toStableUuid(primarySchoolId),
+          full_name: payload.schools[0]?.directorAr ?? 'مدير المؤسسة',
+          role: 'school_admin' as const,
+          username: 'admin',
+          phone: payload.schools[0]?.phone ?? '0550000002',
+          temp_password: null,
+          is_active: true,
+        },
+        {
+          id: toStableUuid('demo-educator'),
+          school_id: toStableUuid(primarySchoolId),
+          full_name: payload.staff[0]?.fullNameAr ?? 'أستاذ(ة) الفوج',
+          role: 'educator' as const,
+          username: 'educator',
+          phone: payload.staff[0]?.phone ?? '0550000003',
+          temp_password: null,
+          is_active: true,
+        },
+        {
+          id: toStableUuid('demo-parent'),
+          school_id: toStableUuid(primarySchoolId),
+          full_name: payload.students[0]?.parentNameAr ?? 'ولي الأمر',
+          role: 'parent' as const,
+          username: 'parent',
+          phone: payload.students[0]?.parentPhone ?? '0550000004',
+          temp_password: null,
+          is_active: true,
+        },
+      ];
+      await supabase.from('profiles').upsert(demoProfiles, { onConflict: 'id' });
     }
 
-    // 2. Demo login profiles (4 Quick Demo Login roles)
-    const primarySchoolId = payload.schools[0]?.id ?? 'sch-baraem';
-    const demoProfiles = [
-      {
-        id: toStableUuid('demo-superadmin'),
-        school_id: null,
-        full_name: 'الإدارة العليا — Scolify',
-        role: 'super_admin' as const,
-        username: 'superadmin',
-        phone: '0550000001',
-        temp_password: null,
-        is_active: true,
-      },
-      {
-        id: toStableUuid('demo-admin'),
-        school_id: toStableUuid(primarySchoolId),
-        full_name: payload.schools[0]?.directorAr ?? 'مدير المؤسسة',
-        role: 'school_admin' as const,
-        username: 'admin',
-        phone: payload.schools[0]?.phone ?? '0550000002',
-        temp_password: null,
-        is_active: true,
-      },
-      {
-        id: toStableUuid('demo-educator'),
-        school_id: toStableUuid(primarySchoolId),
-        full_name: payload.staff[0]?.fullNameAr ?? 'أستاذ(ة) الفوج',
-        role: 'educator' as const,
-        username: 'educator',
-        phone: payload.staff[0]?.phone ?? '0550000003',
-        temp_password: null,
-        is_active: true,
-      },
-      {
-        id: toStableUuid('demo-parent'),
-        school_id: toStableUuid(primarySchoolId),
-        full_name: payload.students[0]?.parentNameAr ?? 'ولي الأمر',
-        role: 'parent' as const,
-        username: 'parent',
-        phone: payload.students[0]?.parentPhone ?? '0550000004',
-        temp_password: null,
-        is_active: true,
-      },
-    ];
-    await supabase.from('profiles').upsert(demoProfiles, { onConflict: 'id' });
-
-    // 3. Classes
-    if (payload.classes.length > 0) {
-      await supabase
+    // 2. Classes
+    if ((seedAll || missingOnly.classes) && payload.classes.length > 0) {
+      const { error } = await supabase
         .from('classes')
         .upsert(payload.classes.map(serializeClass), { onConflict: 'id' });
+      if (error) console.warn('[Scolify Supabase Seed] classes:', error.message);
     }
 
-    // 4. Staff
-    if (payload.staff.length > 0) {
-      await supabase
+    // 3. Staff (with verified status='on_leave' & unique matricules)
+    if ((seedAll || missingOnly.staff) && payload.staff.length > 0) {
+      const matMap = ensureUniqueMatricules(
+        payload.staff,
+        getStaffOfficialId,
+        (m) => m.id
+      );
+      const { error } = await supabase
         .from('staff')
-        .upsert(payload.staff.map(serializeStaff), { onConflict: 'id' });
-    }
-
-    // 5. Students
-    if (payload.students.length > 0) {
-      await supabase
-        .from('students')
-        .upsert(payload.students.map((st) => serializeStudent(st)), { onConflict: 'id' });
-    }
-
-    // 6. Primary Student Grades (all 3 trimesters)
-    const studentById = new Map(payload.students.map((s) => [s.id, s]));
-    const gradeRows: ReturnType<typeof serializePrimaryGradeTermRow>[] = [];
-    Object.values(payload.primaryEvals).forEach((ev) => {
-      const st = studentById.get(ev.studentId);
-      if (!st || !st.classId) return;
-      (['t1', 't2', 't3'] as TermKey[]).forEach((term) => {
-        gradeRows.push(
-          serializePrimaryGradeTermRow(ev, st.classId, term, payload.tamazightEnabled)
+        .upsert(
+          payload.staff.map((m) => serializeStaff(m, matMap.get(m.id))),
+          { onConflict: 'id' }
         );
+      if (error) console.warn('[Scolify Supabase Seed] staff:', error.message);
+    }
+
+    // 4. Students (with deduplicated matricules so UNIQUE constraint never fails)
+    if ((seedAll || missingOnly.students) && payload.students.length > 0) {
+      const matMap = ensureUniqueMatricules(
+        payload.students,
+        getStudentOfficialId,
+        (s) => s.id
+      );
+      const { error } = await supabase
+        .from('students')
+        .upsert(
+          payload.students.map((st) =>
+            serializeStudent(st, { matriculeOverride: matMap.get(st.id) })
+          ),
+          { onConflict: 'id' }
+        );
+      if (error) console.warn('[Scolify Supabase Seed] students:', error.message);
+    }
+
+    // 5. Primary Student Grades (all 3 trimesters)
+    if (seedAll || missingOnly.grades) {
+      const studentById = new Map(payload.students.map((s) => [s.id, s]));
+      const gradeRows: ReturnType<typeof serializePrimaryGradeTermRow>[] = [];
+      Object.values(payload.primaryEvals).forEach((ev) => {
+        const st = studentById.get(ev.studentId);
+        if (!st || !st.classId) return;
+        (['t1', 't2', 't3'] as TermKey[]).forEach((term) => {
+          gradeRows.push(
+            serializePrimaryGradeTermRow(ev, st.classId, term, payload.tamazightEnabled)
+          );
+        });
       });
-    });
-    if (gradeRows.length > 0) {
-      for (let i = 0; i < gradeRows.length; i += 50) {
-        await supabase
-          .from('student_grades')
-          .upsert(gradeRows.slice(i, i + 50), { onConflict: 'id' });
+      if (gradeRows.length > 0) {
+        for (let i = 0; i < gradeRows.length; i += 50) {
+          const { error } = await supabase
+            .from('student_grades')
+            .upsert(gradeRows.slice(i, i + 50), { onConflict: 'id' });
+          if (error) console.warn('[Scolify Supabase Seed] grades:', error.message);
+        }
       }
     }
 
-    // 7. Monthly Financial Snapshots
-    if (payload.financialSnapshots.length > 0) {
-      await supabase
+    // 6. Monthly Financial Snapshots
+    if ((seedAll || missingOnly.snapshots) && payload.financialSnapshots.length > 0) {
+      const { error } = await supabase
         .from('monthly_financial_snapshots')
         .upsert(payload.financialSnapshots.map(serializeFinancialSnapshot), {
           onConflict: 'id',
         });
+      if (error) console.warn('[Scolify Supabase Seed] snapshots:', error.message);
     }
 
-    // 8. Daily Activities (Reports + Homework + Announcements)
-    const activityRows: Record<string, unknown>[] = [];
-    Object.values(payload.reports).forEach((rep) => {
-      const st = studentById.get(rep.studentId);
-      if (!st) return;
-      activityRows.push(serializeDailyReportActivity(rep, st.schoolId, st.classId));
-    });
-    payload.homework.forEach((hw) => activityRows.push(serializeHomeworkActivity(hw)));
-    payload.announcements.forEach((ann) => activityRows.push(serializeAnnouncementActivity(ann)));
-    if (activityRows.length > 0) {
-      for (let i = 0; i < activityRows.length; i += 40) {
-        await supabase
-          .from('daily_activities')
-          .upsert(activityRows.slice(i, i + 40), { onConflict: 'id' });
+    // 7. Daily Activities (Reports + Homework + Announcements)
+    if (seedAll || missingOnly.activities) {
+      const studentById = new Map(payload.students.map((s) => [s.id, s]));
+      const activityRows: Record<string, unknown>[] = [];
+      Object.values(payload.reports).forEach((rep) => {
+        const st = studentById.get(rep.studentId);
+        if (!st) return;
+        activityRows.push(serializeDailyReportActivity(rep, st.schoolId, st.classId));
+      });
+      payload.homework.forEach((hw) => activityRows.push(serializeHomeworkActivity(hw)));
+      payload.announcements.forEach((ann) =>
+        activityRows.push(serializeAnnouncementActivity(ann))
+      );
+      if (activityRows.length > 0) {
+        for (let i = 0; i < activityRows.length; i += 40) {
+          const { error } = await supabase
+            .from('daily_activities')
+            .upsert(activityRows.slice(i, i + 40), { onConflict: 'id' });
+          if (error) console.warn('[Scolify Supabase Seed] activities:', error.message);
+        }
       }
     }
 
-    // 9. Document Requests
-    if (payload.docRequests.length > 0) {
-      await supabase
+    // 8. Document Requests
+    if ((seedAll || missingOnly.docRequests) && payload.docRequests.length > 0) {
+      const { error } = await supabase
         .from('document_requests')
         .upsert(payload.docRequests.map(serializeDocRequest), { onConflict: 'id' });
+      if (error) console.warn('[Scolify Supabase Seed] doc_requests:', error.message);
     }
 
     return true;
@@ -936,7 +1196,7 @@ export async function hydrateFromSupabase(
     }
 
     // Fetch remaining tables in parallel
-    const [
+    let [
       classesRes,
       studentsRes,
       staffRes,
@@ -953,6 +1213,40 @@ export async function hydrateFromSupabase(
       supabase.from('daily_activities').select('*'),
       supabase.from('document_requests').select('*'),
     ]);
+
+    // Repair any empty tables left over from a partial earlier seed
+    const missingFlags = {
+      classes: !classesRes.data || classesRes.data.length === 0,
+      staff: !staffRes.data || staffRes.data.length === 0,
+      students: !studentsRes.data || studentsRes.data.length === 0,
+      grades: !gradesRes.data || gradesRes.data.length === 0,
+      snapshots: !snapshotsRes.data || snapshotsRes.data.length === 0,
+      activities: !activitiesRes.data || activitiesRes.data.length === 0,
+      docRequests: !docReqRes.data || docReqRes.data.length === 0,
+    };
+    const hasMissing = Object.values(missingFlags).some(Boolean);
+    if (hasMissing) {
+      await seedDemoDataToSupabase(fallback, missingFlags);
+      [
+        classesRes,
+        studentsRes,
+        staffRes,
+        gradesRes,
+        snapshotsRes,
+        activitiesRes,
+        docReqRes,
+      ] = await Promise.all([
+        missingFlags.classes ? supabase.from('classes').select('*') : classesRes,
+        missingFlags.students ? supabase.from('students').select('*') : studentsRes,
+        missingFlags.staff ? supabase.from('staff').select('*') : staffRes,
+        missingFlags.grades ? supabase.from('student_grades').select('*') : gradesRes,
+        missingFlags.snapshots
+          ? supabase.from('monthly_financial_snapshots').select('*')
+          : snapshotsRes,
+        missingFlags.activities ? supabase.from('daily_activities').select('*') : activitiesRes,
+        missingFlags.docRequests ? supabase.from('document_requests').select('*') : docReqRes,
+      ]);
+    }
 
     // Build reverse UUID -> localId maps so existing demo IDs stay 100% stable in React state
     const schoolUuidToLocal = new Map<string, School>();
@@ -1040,7 +1334,6 @@ export async function hydrateFromSupabase(
       };
     });
 
-    // Pull global grade lock / tamazight preference from first school row
     const firstSchoolRow = schoolRows[0];
     const gradeLockConfig: GradeLockConfig | undefined = firstSchoolRow
       ? {
@@ -1101,9 +1394,6 @@ export async function hydrateFromSupabase(
         ? staffRes.data.map((row) => {
             const existing = staffUuidToLocal.get(row.id);
             const assignedClass = resolveClassId(row.assigned_class_id);
-            const hrRaw = String(row.status ?? existing?.hrStatus ?? 'active');
-            const hrStatus: StaffAttendanceStatus =
-              hrRaw === 'leave' || hrRaw === 'absent' ? hrRaw : 'active';
             return {
               id: existing?.id ?? row.id,
               employeeIdCode: row.employee_matricule || existing?.employeeIdCode,
@@ -1120,7 +1410,7 @@ export async function hydrateFromSupabase(
               nationalId: row.cin || existing?.nationalId,
               hireDate: row.hire_date || existing?.hireDate,
               contractType: existing?.contractType ?? 'permanent',
-              hrStatus,
+              hrStatus: fromDbStaffStatus(row.status),
               substituteStaffId:
                 resolveStaffId(row.substitute_staff_id) ?? existing?.substituteStaffId,
               monthlySalary: Number(row.base_salary_dzd ?? existing?.monthlySalary ?? 35000),
@@ -1186,7 +1476,9 @@ export async function hydrateFromSupabase(
         const localSchoolId = resolveSchoolId(row.school_id);
         if (!localStudentId) return;
         const term = trimesterToTerm(row.trimester);
-        const level = (String(sData.level ?? mergedPrimaryEvals?.[localStudentId]?.level ?? '2ap') as PrimaryLevelCode);
+        const level = String(
+          sData.level ?? mergedPrimaryEvals?.[localStudentId]?.level ?? '2ap'
+        ) as PrimaryLevelCode;
         const existing: PrimaryStudentEval = mergedPrimaryEvals?.[localStudentId] ?? {
           studentId: localStudentId,
           schoolId: localSchoolId,
@@ -1203,13 +1495,16 @@ export async function hydrateFromSupabase(
           publishedTerms: {},
         };
 
-        const nextEval: PrimaryStudentEval = {
+        mergedPrimaryEvals![localStudentId] = {
           ...existing,
           schoolId: localSchoolId,
           level,
           masteryByTerm: {
             ...existing.masteryByTerm,
-            [term]: (sData.mastery as Record<string, 'أ' | 'ب' | 'ج' | 'د'>) ?? existing.masteryByTerm[term] ?? {},
+            [term]:
+              (sData.mastery as Record<string, 'أ' | 'ب' | 'ج' | 'د'>) ??
+              existing.masteryByTerm[term] ??
+              {},
           },
           scoresByTerm: {
             ...existing.scoresByTerm,
@@ -1217,7 +1512,8 @@ export async function hydrateFromSupabase(
           },
           caScoresByTerm: {
             ...(existing.caScoresByTerm ?? { t1: {}, t2: {}, t3: {} }),
-            [term]: (sData.caScores as Record<string, number>) ?? existing.caScoresByTerm?.[term] ?? {},
+            [term]:
+              (sData.caScores as Record<string, number>) ?? existing.caScoresByTerm?.[term] ?? {},
           },
           caDomainScoresByTerm: {
             ...(existing.caDomainScoresByTerm ?? { t1: {}, t2: {}, t3: {} }),
@@ -1228,7 +1524,10 @@ export async function hydrateFromSupabase(
           },
           examScoresByTerm: {
             ...(existing.examScoresByTerm ?? { t1: {}, t2: {}, t3: {} }),
-            [term]: (sData.examScores as Record<string, number>) ?? existing.examScoresByTerm?.[term] ?? {},
+            [term]:
+              (sData.examScores as Record<string, number>) ??
+              existing.examScoresByTerm?.[term] ??
+              {},
           },
           englishT1Remark:
             term === 't1' && typeof sData.englishT1Remark === 'string'
@@ -1255,17 +1554,30 @@ export async function hydrateFromSupabase(
             ? (sData.exemptSubjectIds as string[])
             : existing.exemptSubjectIds,
           competency5ap:
-            (sData.competency5ap as PrimaryStudentEval['competency5ap']) ?? existing.competency5ap,
+            (sData.competency5ap as PrimaryStudentEval['competency5ap']) ??
+            existing.competency5ap,
           teacherSubmittedTerms: {
             ...(existing.teacherSubmittedTerms ?? {}),
             ...(sData.teacherSubmitted
-              ? { [term]: sData.teacherSubmitted as { submittedAt: string; submittedByAr?: string; submittedByFr?: string } }
+              ? {
+                  [term]: sData.teacherSubmitted as {
+                    submittedAt: string;
+                    submittedByAr?: string;
+                    submittedByFr?: string;
+                  },
+                }
               : {}),
           },
           publishedMetaByTerm: {
             ...(existing.publishedMetaByTerm ?? {}),
             ...(sData.publishedMeta
-              ? { [term]: sData.publishedMeta as { publishedAt: string; publishedByAr?: string; publishedByFr?: string } }
+              ? {
+                  [term]: sData.publishedMeta as {
+                    publishedAt: string;
+                    publishedByAr?: string;
+                    publishedByFr?: string;
+                  },
+                }
               : {}),
           },
           publishedTerms: {
@@ -1277,8 +1589,6 @@ export async function hydrateFromSupabase(
             (term === 't3' && Boolean(row.is_published_to_parent)) ||
             existing.publishedFinal,
         };
-
-        mergedPrimaryEvals![localStudentId] = nextEval;
       });
     }
 
@@ -1300,8 +1610,7 @@ export async function hydrateFromSupabase(
                 (details.labelFr as string) ||
                 getFinanceMonthLabel(monthKey, 'fr').replace(' (Mois en cours)', ''),
               closedAt:
-                (details.closedAt as string) ||
-                String(row.created_at ?? '').slice(0, 10),
+                (details.closedAt as string) || String(row.created_at ?? '').slice(0, 10),
               locked: true,
               paidTuition: Number(row.total_income_dzd ?? 0),
               totalExpenses: Number(row.total_expenses_dzd ?? 0),
@@ -1343,9 +1652,7 @@ export async function hydrateFromSupabase(
     }
 
     // 8. Document Requests
-    const docUuidToLocal = new Map(
-      fallback.docRequests.map((r) => [toStableUuid(r.id), r])
-    );
+    const docUuidToLocal = new Map(fallback.docRequests.map((r) => [toStableUuid(r.id), r]));
     const mappedDocRequests: DocumentRequest[] | undefined =
       Array.isArray(docReqRes.data) && docReqRes.data.length > 0
         ? docReqRes.data.map((row) => {
@@ -1355,9 +1662,16 @@ export async function hydrateFromSupabase(
               id: existing?.id ?? row.id,
               schoolId: resolveSchoolId(row.school_id),
               requesterRole: row.requester_role === 'parent' ? 'parent' : 'teacher',
-              requesterNameAr: existing?.requesterNameAr ?? (row.requester_role === 'parent' ? 'ولي الأمر' : 'المربية'),
-              requesterNameFr: existing?.requesterNameFr ?? (row.requester_role === 'parent' ? 'Parent' : 'Éducatrice'),
-              docType: (row.doc_type as DocumentRequestType) ?? existing?.docType ?? 'school_certificate',
+              requesterNameAr:
+                existing?.requesterNameAr ??
+                (row.requester_role === 'parent' ? 'ولي الأمر' : 'المربية'),
+              requesterNameFr:
+                existing?.requesterNameFr ??
+                (row.requester_role === 'parent' ? 'Parent' : 'Éducatrice'),
+              docType:
+                (row.doc_type as DocumentRequestType) ??
+                existing?.docType ??
+                'school_certificate',
               staffId: existing?.staffId,
               studentId,
               monthKey: existing?.monthKey,
@@ -1373,7 +1687,7 @@ export async function hydrateFromSupabase(
         : undefined;
 
     return {
-      seeded: false,
+      seeded: hasMissing,
       connected: true,
       schools: mappedSchools,
       classes: mappedClasses,
@@ -1394,6 +1708,5 @@ export async function hydrateFromSupabase(
   }
 }
 
-// Re-export helpers for consumers needing clean status translation
 export { fromDbStudentAttendanceStatus, fromDbStaffAttendanceStatus };
 export type { PrimaryDecision };

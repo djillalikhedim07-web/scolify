@@ -4,7 +4,7 @@ import { CheckCircle2, Info, X } from 'lucide-react';
 export interface ToastMessage {
   id: number;
   text: string;
-  tone?: 'success' | 'info';
+  tone?: 'success' | 'info' | 'error';
 }
 
 interface ToastProps {
@@ -15,22 +15,35 @@ interface ToastProps {
 export const Toast: React.FC<ToastProps> = ({ toast, onDismiss }) => {
   if (!toast) return null;
 
-  const isSuccess = toast.tone !== 'info';
+  const isError = toast.tone === 'error';
+  const isSuccess = !isError && toast.tone !== 'info';
 
   return (
     <div
-      role="status"
+      role={isError ? 'alert' : 'status'}
       aria-live="polite"
       className="fixed bottom-20 md:bottom-6 start-1/2 -translate-x-1/2 rtl:translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-md no-print"
     >
-      <div className="animate-toast-pop flex items-center justify-between gap-3 rounded-2xl bg-[#1E3A8A] px-4 py-3.5 text-sm font-semibold text-white shadow-xl shadow-[#1E3A8A]/25 border border-white/10">
+      <div
+        className={`animate-toast-pop flex items-center justify-between gap-3 rounded-2xl px-4 py-3.5 text-sm font-semibold text-white shadow-xl border border-white/10 ${
+          isError
+            ? 'bg-rose-700 shadow-rose-900/30'
+            : 'bg-[#1E3A8A] shadow-[#1E3A8A]/25'
+        }`}
+      >
         <div className="flex items-center gap-2.5 min-w-0">
           <span
             className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 ${
-              isSuccess ? 'bg-[#0D9488] text-white' : 'bg-[#F59E0B] text-slate-950'
+              isError
+                ? 'bg-white text-rose-700'
+                : isSuccess
+                ? 'bg-[#0D9488] text-white'
+                : 'bg-[#F59E0B] text-slate-950'
             }`}
           >
-            {isSuccess ? (
+            {isError ? (
+              <X className="w-4 h-4" />
+            ) : isSuccess ? (
               <CheckCircle2 className="w-4 h-4" />
             ) : (
               <Info className="w-4 h-4" />
