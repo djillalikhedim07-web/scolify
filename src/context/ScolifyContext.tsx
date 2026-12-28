@@ -379,7 +379,7 @@ export interface ScolifyContextValue {
   handleReceiptOpened: () => void;
   handleUpdateAttendance: (studentId: string, status: AttendanceStatus) => void;
   handleMarkAllPresent: (classId: string) => void;
-  handleSaveAttendance: (className: string) => void;
+  handleSaveAttendance: (className: string, classId?: string) => void;
   handleUpdateStudentDayStatus: (
     studentId: string,
     monthKey: string,
@@ -821,6 +821,18 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
     }, tone === 'error' ? 7000 : 3500);
   }, []);
 
+  const reportDbSuccess = useCallback(() => {
+    showToast(
+      tr(
+        lang,
+        'تم الحفظ في قاعدة البيانات بنجاح',
+        'Enregistré dans la base de données avec succès',
+        'Saved to database successfully'
+      ),
+      'success'
+    );
+  }, [lang, showToast]);
+
   const reportDbError = useCallback(
     (actionLabel: string, error: string) => {
       console.error(`DB Error (${actionLabel}):`, error);
@@ -1059,7 +1071,11 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
       gradeSyncTimersRef.current[studentId] = window.setTimeout(() => {
         void dbUpsertPrimaryEval(nextRec, st.classId, tamazightEnabled, ['t1', 't2', 't3']).then(
           ({ error }) => {
-            if (error) reportDbError('saveGrade', error);
+            if (error) {
+              reportDbError('saveGrade', error);
+            } else {
+              reportDbSuccess();
+            }
           }
         );
       }, 350);
@@ -1119,11 +1135,33 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
           next[st.id] = updatedRec;
           void dbUpsertPrimaryEval(updatedRec, st.classId, tamazightEnabled, [term]).then(
             ({ error }) => {
-              if (error) reportDbError('submitGrades', error);
+              if (error) {
+                reportDbError('submitGrades', error);
+              } else {
+                reportDbSuccess();
+              }
             }
           );
         });
         return next;
+      });
+    } else {
+      clsStudents.forEach((st) => {
+        const entries = termGradebook[term]?.[st.id] ?? gradebook[st.id] ?? {};
+        void dbUpsertGeneralGradeEntry({
+          schoolId: st.schoolId,
+          studentId: st.id,
+          classId: st.classId,
+          term,
+          entries,
+          published: Boolean(publishedStudentReports[term]?.[st.id]),
+        }).then(({ error }) => {
+          if (error) {
+            reportDbError('submitGrades', error);
+          } else {
+            reportDbSuccess();
+          }
+        });
       });
     }
 
@@ -1629,8 +1667,7 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
         }
       }
     }
-    const name = lang === 'ar' ? enrichedSchool.nameAr : enrichedSchool.nameFr;
-    showToast(TRANSLATIONS[lang].superadmin.table.addedToast.replace('{name}', name));
+    reportDbSuccess();
   };
 
   const handleUpdateSchool = async (schoolId: string, patch: Partial<School>) => {
@@ -1645,16 +1682,7 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
     setSchools((prev) =>
       prev.map((sch) => (sch.id === schoolId ? updatedSchool : sch))
     );
-    const displayName =
-      lang === 'ar' ? patch.nameAr ?? target.nameAr : patch.nameFr ?? target.nameFr;
-    showToast(
-      tr(
-        lang,
-        `تم تحديث بيانات المؤسسة والأطوار المعتمدة: ${displayName}`,
-        `Établissement mis à jour : ${displayName}`,
-        `Institution updated: ${displayName}`
-      )
-    );
+    reportDbSuccess();
   };
 
   const handleApproveSchool = async (schoolId: string) => {
@@ -2213,7 +2241,7 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
         prev.map((st) => (st.id === editingId ? updatedStudent : st))
       );
       ensurePrimaryEvalForStudent(updatedStudent, updatedStudent.classId);
-      showToast(t.savedToast);
+      reportDbSuccess();
     } else if (activeSchool) {
       const now = new Date();
       const draftStudent: Omit<Student, 'id'> = {
@@ -2245,7 +2273,7 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
         if (profErr) reportDbError('createParentProfile', profErr);
       });
       setActiveCredentialCard(cred);
-      showToast(t.addedToast);
+      reportDbSuccess();
     }
   };
 
@@ -2355,7 +2383,31 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
     );
   };
 
-  const handleSaveAttendance = (className: string) => {
+  const handleSaveAttendance = async (className: string, classId?: string) => {
+    const targetStudents = classId
+      ? students.filter((st) => st.classId === classId)
+      : activeSchoolStudents;
+    if (targetStudents.length > 0) {
+      const results = await Promise.all(
+        targetStudents.map((st) =>
+          dbUpsertAttendanceLog({
+            schoolId: st.schoolId,
+            classId: st.classId,
+            targetType: 'student',
+            targetId: st.id,
+            date: TODAY_ISO,
+            status: st.attendance,
+          })
+        )
+      );
+      const firstErr = results.find((r) => r.error)?.error;
+      if (firstErr) {
+        reportDbError('saveAttendance', firstErr);
+        return;
+      }
+      reportDbSuccess();
+      return;
+    }
     const msg = TRANSLATIONS[lang].admin.attendance.savedToast;
     showToast(`${msg} (${className})`);
   };
@@ -2443,19 +2495,13 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
         status: entry.status,
         note: entry.noteAr ?? entry.noteFr,
       }).then(({ error }) => {
-        if (error) reportDbError('staffAttendance', error);
+        if (error) {
+          reportDbError('staffAttendance', error);
+        } else {
+          reportDbSuccess();
+        }
       });
     }
-    const mName = member
-      ? lang === 'ar'
-        ? member.fullNameAr
-        : member.fullNameFr
-      : '';
-    showToast(
-      lang === 'ar'
-        ? `تم تسجيل حضور ${mName} ليوم ${entry.date} وتحديث المصفوفة`
-        : `Pointage enregistré pour ${mName} (${entry.date})`
-    );
   };
 
   const handleArchiveMonth = (academicYear: string, monthKey: string) => {
@@ -2578,24 +2624,8 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
           const others = prev.filter((s) => s.classId !== editingId);
           return [...others, ...autoSubjects];
         });
-        showToast(
-          tr(
-            lang,
-            `تم تحديث الفوج ومزامنة ${autoSubjects.length} مادة وميادينها تلقائياً (${PRIMARY_LEVEL_META[detectedPrimary].shortAr}).`,
-            `Classe mise à jour et ${autoSubjects.length} matière(s) synchronisée(s) (${PRIMARY_LEVEL_META[detectedPrimary].shortFr}).`,
-            `Class updated and ${autoSubjects.length} official subjects synced (${PRIMARY_LEVEL_META[detectedPrimary].shortFr}).`
-          )
-        );
-      } else {
-        showToast(
-          tr(
-            lang,
-            'تم تحديث بيانات الفوج بنجاح',
-            'Groupe mis à jour avec succès',
-            'Class updated successfully'
-          )
-        );
       }
+      reportDbSuccess();
     } else {
       const draftClass: Omit<ClassGroup, 'id'> = {
         ...enrichedData,
@@ -2618,24 +2648,8 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
       if (detectedPrimary) {
         const autoSubjects = buildCurriculumSubjectsForClass(newClass);
         setCurriculumSubjects((prev) => [...prev, ...autoSubjects]);
-        showToast(
-          tr(
-            lang,
-            `تم إنشاء الفوج وإرفاق ${autoSubjects.length} مادة رسمية وميادين التقويم تلقائياً (${PRIMARY_LEVEL_META[detectedPrimary].shortAr})!`,
-            `Classe créée avec ${autoSubjects.length} matières et domaines officiels attachés automatiquement (${PRIMARY_LEVEL_META[detectedPrimary].shortFr}) !`,
-            `Class created with ${autoSubjects.length} official subjects & CA domains auto-provisioned (${PRIMARY_LEVEL_META[detectedPrimary].shortFr})!`
-          )
-        );
-      } else {
-        showToast(
-          tr(
-            lang,
-            'تم إنشاء الفوج الجديد بنجاح',
-            'Nouveau groupe créé avec succès',
-            'New class created successfully'
-          )
-        );
       }
+      reportDbSuccess();
     }
   };
 
@@ -2829,7 +2843,7 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
       if (profErr) reportDbError('createStaffProfile', profErr);
     });
     setActiveCredentialCard(cred);
-    showToast(TRANSLATIONS[lang].admin.staff.addedToast);
+    reportDbSuccess();
   };
 
   const handleUpdateStaff = async (
@@ -2872,11 +2886,7 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
       );
     }
 
-    showToast(
-      lang === 'ar'
-        ? `تم تحديث بيانات ${nextNameAr} بنجاح`
-        : `Profil de ${nextNameFr} mis à jour`
-    );
+    reportDbSuccess();
   };
 
   const handleDeleteStaff = (staffId: string, reassignToStaffId?: string) => {
@@ -3391,7 +3401,11 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
             entries: nextStudentEntries,
             published: Boolean(publishedStudentReports[activeTerm]?.[studentId]),
           }).then(({ error }) => {
-            if (error) reportDbError('saveGrade', error);
+            if (error) {
+              reportDbError('saveGrade', error);
+            } else {
+              reportDbSuccess();
+            }
           });
         }, 350);
       }
@@ -3478,11 +3492,7 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
       id: String(insertedReq.id),
     };
     setDocRequests((prev) => [req, ...prev]);
-    showToast(
-      lang === 'ar'
-        ? 'تم إرسال طلب الوثيقة إلى إدارة المؤسسة بنجاح'
-        : 'Demande envoyée à la direction avec succès'
-    );
+    reportDbSuccess();
   };
 
   const handleFulfillDocRequest = async (request: DocumentRequest) => {

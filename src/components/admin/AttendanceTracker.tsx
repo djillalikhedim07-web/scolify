@@ -10,7 +10,7 @@ interface AttendanceTrackerProps {
   lang: Language;
   onUpdateAttendance: (studentId: string, status: AttendanceStatus) => void;
   onMarkAllPresent: (classId: string) => void;
-  onSaveAttendance: (className: string) => void;
+  onSaveAttendance: (className: string, classId?: string) => void;
 }
 
 export const AttendanceTracker: React.FC<AttendanceTrackerProps> = ({
@@ -67,7 +67,8 @@ export const AttendanceTracker: React.FC<AttendanceTrackerProps> = ({
             type="button"
             onClick={() =>
               onSaveAttendance(
-                selectedClass ? (lang === 'ar' ? selectedClass.nameAr : selectedClass.nameFr) : ''
+                selectedClass ? (lang === 'ar' ? selectedClass.nameAr : selectedClass.nameFr) : '',
+                selectedClassId
               )
             }
             className="inline-flex items-center gap-1.5 h-10 px-5 rounded-xl bg-[#0D9488] text-white text-sm font-bold hover:bg-[#0F766E] transition-colors whitespace-nowrap shadow-xs"

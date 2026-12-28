@@ -186,7 +186,7 @@ interface AdminDashboardProps {
   onReceiptOpened: () => void;
   onUpdateAttendance: (studentId: string, status: AttendanceStatus) => void;
   onMarkAllPresent: (classId: string) => void;
-  onSaveAttendance: (className: string) => void;
+  onSaveAttendance: (className: string, classId?: string) => void;
   onSaveClass: (data: Omit<ClassGroup, 'id' | 'schoolId'>, editingId?: string) => void;
   onToggleArchiveClass: (classId: string) => void;
   onDeleteClass: (classId: string) => void;
