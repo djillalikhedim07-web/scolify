@@ -500,48 +500,34 @@ async function runQuery<T = Record<string, unknown>>(
   try {
     const { data, error } = await fn();
     if (error) {
-      console.warn(`[Scolify Supabase] ${label}:`, error.message);
+      console.error(`DB Error [${label}]:`, error);
       return { data: null, error: error.message };
     }
     return { data, error: null };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    console.warn(`[Scolify Supabase] ${label} exception:`, msg);
+    console.error(`DB Error [${label}]:`, err);
     return { data: null, error: msg };
   }
 }
 
-// --- Schools ---
+// --- Schools (STRICT snake_case columns, NEVER send id on insert) ---
 export async function dbInsertSchool(
-  school: Omit<School, 'id'>,
-  opts?: {
-    hasTamazight?: boolean;
-    gradeLock?: GradeLockConfig;
-    tuitionPackages?: TuitionPackage[];
-  }
+  school: Omit<School, 'id'>
 ): Promise<DbResult<Record<string, unknown>>> {
+  const payload = {
+    name: school.nameAr || school.nameFr || 'مدرسة',
+    wilaya: school.wilayaAr || school.wilayaFr || 'الجزائر',
+    stage_scope: toDbStageScope(school.educationalStage),
+    package_tier: (['starter', 'pro', 'enterprise'].includes(school.plan)
+      ? school.plan
+      : 'pro') as PlanType,
+    subscription_status: toDbSchoolStatus(school.status),
+    monthly_fee_dzd: Number(school.monthlySaaSFee) || 0,
+    theme_color: school.accentColor || 'navy',
+  };
   return runQuery('insertSchool', () =>
-    supabase
-      .from('schools')
-      .insert([
-        {
-          name: school.nameAr || school.nameFr || 'مدرسة',
-          wilaya: school.wilayaAr || school.wilayaFr || 'الجزائر',
-          stage_scope: toDbStageScope(school.educationalStage),
-          package_tier: (['starter', 'pro', 'enterprise'].includes(school.plan)
-            ? school.plan
-            : 'pro') as PlanType,
-          subscription_status: toDbSchoolStatus(school.status),
-          monthly_fee_dzd: Number(school.monthlySaaSFee) || 0,
-          theme_color: school.accentColor || 'navy',
-          has_tamazight: opts?.hasTamazight ?? false,
-          grade_entry_locked: opts?.gradeLock?.locked ?? false,
-          grade_deadline: safeIsoDate(opts?.gradeLock?.deadlineDate),
-          tuition_packages: buildTuitionPackagesJson(opts?.tuitionPackages),
-        },
-      ])
-      .select()
-      .single()
+    supabase.from('schools').insert([payload]).select().single()
   );
 }
 
@@ -669,7 +655,39 @@ export function dbUpdateSchoolTuitionPackages(schoolId: string, packages: Tuitio
   );
 }
 
-// --- Classes ---
+// --- Classes (STRICT snake_case columns, NEVER send id on insert) ---
+function buildStrictClassPayload(cls: Omit<ClassGroup, 'id'>) {
+  return {
+    school_id: toStableUuid(cls.schoolId),
+    name: cls.nameAr || cls.nameFr,
+    level_code: inferClassLevelCode({ ...cls, id: '' }),
+    room_number: cls.room || null,
+    max_capacity: Number(cls.capacity) || 20,
+  };
+}
+
+export function dbInsertClass(
+  cls: Omit<ClassGroup, 'id'>
+): Promise<DbResult<Record<string, unknown>>> {
+  return runQuery('insertClass', () =>
+    supabase.from('classes').insert([buildStrictClassPayload(cls)]).select().single()
+  );
+}
+
+export function dbUpdateClass(
+  classId: string,
+  cls: Omit<ClassGroup, 'id'>,
+  opts?: { isArchived?: boolean }
+): Promise<DbResult<Record<string, unknown>>> {
+  const patch: Record<string, unknown> = buildStrictClassPayload(cls);
+  if (opts?.isArchived !== undefined) {
+    patch.is_archived = opts.isArchived;
+  }
+  return runQuery('updateClass', () =>
+    supabase.from('classes').update(patch).eq('id', toStableUuid(classId)).select().single()
+  );
+}
+
 export function dbUpsertClass(cls: ClassGroup): Promise<DbResult<Record<string, unknown>>> {
   return runQuery('upsertClass', () =>
     supabase.from('classes').upsert(serializeClass(cls), { onConflict: 'id' }).select().single()
@@ -684,7 +702,76 @@ export function dbDeleteClass(classId: string): Promise<DbResult<null>> {
   });
 }
 
-// --- Students ---
+// --- Students (STRICT snake_case columns, NEVER send id on insert) ---
+function buildStrictStudentPayload(
+  student: Omit<Student, 'id'>,
+  matriculeOverride?: string
+) {
+  return {
+    school_id: toStableUuid(student.schoolId),
+    class_id: student.classId ? toStableUuid(student.classId) : null,
+    student_matricule: matriculeOverride ?? getStudentOfficialId({ ...student, id: 'new' }),
+    full_name: student.fullNameAr || student.fullNameFr,
+    birth_date: safeIsoDate(student.birthDate),
+    parent_name: student.parentNameAr || student.parentNameFr || 'ولي الأمر',
+    parent_phone: student.parentPhone || '0550000000',
+    tuition_package: student.tuitionPackageId || 'basic',
+    monthly_amount_dzd: Number(student.monthlyFee) || 0,
+    payment_status: toDbPaymentStatus(student.paymentStatus),
+    food_allergies: student.allergiesAr || student.allergiesFr || null,
+    bus_line: null,
+  };
+}
+
+export async function dbInsertStudent(
+  student: Omit<Student, 'id'>
+): Promise<DbResult<Record<string, unknown>>> {
+  const payload = buildStrictStudentPayload(student);
+  const first = await runQuery<Record<string, unknown>>('insertStudent', () =>
+    supabase.from('students').insert([payload]).select().single()
+  );
+  if (first.error && first.error.includes('student_matricule')) {
+    const retryMat = `${payload.student_matricule}-${Date.now().toString().slice(-4)}`;
+    return runQuery<Record<string, unknown>>('insertStudent.retry', () =>
+      supabase
+        .from('students')
+        .insert([{ ...payload, student_matricule: retryMat }])
+        .select()
+        .single()
+    );
+  }
+  return first;
+}
+
+export async function dbUpdateStudent(
+  studentId: string,
+  student: Student,
+  opts?: { transferHistory?: TransferRecord[] }
+): Promise<DbResult<Record<string, unknown>>> {
+  const patch: Record<string, unknown> = buildStrictStudentPayload(
+    student,
+    getStudentOfficialId(student)
+  );
+  if (opts?.transferHistory) {
+    patch.transfer_history = opts.transferHistory;
+  }
+  const first = await runQuery<Record<string, unknown>>('updateStudent', () =>
+    supabase.from('students').update(patch).eq('id', toStableUuid(studentId)).select().single()
+  );
+  if (first.error && first.error.includes('student_matricule')) {
+    const retryMat = `${String(patch.student_matricule)}-${Date.now().toString().slice(-4)}`;
+    return runQuery<Record<string, unknown>>('updateStudent.retry', () =>
+      supabase
+        .from('students')
+        .update({ ...patch, student_matricule: retryMat })
+        .eq('id', toStableUuid(studentId))
+        .select()
+        .single()
+    );
+  }
+  return first;
+}
+
 export async function dbUpsertStudent(
   student: Student,
   opts?: { exemptSubjectIds?: string[]; transferHistory?: TransferRecord[] }
@@ -734,7 +821,71 @@ export function dbDeleteStudent(studentId: string): Promise<DbResult<null>> {
   });
 }
 
-// --- Staff ---
+// --- Staff (STRICT snake_case columns, NEVER send id on insert) ---
+function buildStrictStaffPayload(
+  member: Omit<StaffMember, 'id'>,
+  matriculeOverride?: string
+) {
+  return {
+    school_id: toStableUuid(member.schoolId),
+    employee_matricule: matriculeOverride ?? getStaffOfficialId({ ...member, id: 'new' }),
+    full_name: member.fullNameAr || member.fullNameFr,
+    role_rank: member.roleKey || member.roleAr || 'educator',
+    phone: member.phone || null,
+    cin: member.nationalId || null,
+    hire_date: safeIsoDate(member.hireDate) || new Date().toISOString().slice(0, 10),
+    contract_type: member.contractType || 'permanent',
+    base_salary_dzd: Number(member.monthlySalary) || 30000,
+    assigned_class_id:
+      member.assignedGroupId && member.assignedGroupId !== 'all'
+        ? toStableUuid(member.assignedGroupId)
+        : null,
+    status: toDbStaffStatus(member.hrStatus),
+  };
+}
+
+export async function dbInsertStaff(
+  member: Omit<StaffMember, 'id'>
+): Promise<DbResult<Record<string, unknown>>> {
+  const payload = buildStrictStaffPayload(member);
+  const first = await runQuery<Record<string, unknown>>('insertStaff', () =>
+    supabase.from('staff').insert([payload]).select().single()
+  );
+  if (first.error && first.error.includes('employee_matricule')) {
+    const retryMat = `${payload.employee_matricule}-${Date.now().toString().slice(-4)}`;
+    return runQuery<Record<string, unknown>>('insertStaff.retry', () =>
+      supabase
+        .from('staff')
+        .insert([{ ...payload, employee_matricule: retryMat }])
+        .select()
+        .single()
+    );
+  }
+  return first;
+}
+
+export async function dbUpdateStaff(
+  staffId: string,
+  member: StaffMember
+): Promise<DbResult<Record<string, unknown>>> {
+  const patch = buildStrictStaffPayload(member, getStaffOfficialId(member));
+  const first = await runQuery<Record<string, unknown>>('updateStaff', () =>
+    supabase.from('staff').update(patch).eq('id', toStableUuid(staffId)).select().single()
+  );
+  if (first.error && first.error.includes('employee_matricule')) {
+    const retryMat = `${patch.employee_matricule}-${Date.now().toString().slice(-4)}`;
+    return runQuery<Record<string, unknown>>('updateStaff.retry', () =>
+      supabase
+        .from('staff')
+        .update({ ...patch, employee_matricule: retryMat })
+        .eq('id', toStableUuid(staffId))
+        .select()
+        .single()
+    );
+  }
+  return first;
+}
+
 export async function dbUpsertStaff(member: StaffMember): Promise<DbResult<Record<string, unknown>>> {
   const firstRow = serializeStaff(member);
   const first = await runQuery<Record<string, unknown>>('upsertStaff', () =>
@@ -788,26 +939,76 @@ export function dbAppendStaffTransfer(staffId: string, record: StaffTransferReco
   });
 }
 
-// --- Profiles ---
+// --- Profiles (omit custom id on insert) ---
 export function dbUpsertProfile(cred: UserCredentialRecord): Promise<DbResult<Record<string, unknown>>> {
-  return runQuery('upsertProfile', () =>
-    supabase.from('profiles').upsert(serializeProfile(cred), { onConflict: 'id' }).select().single()
-  );
+  const payload = {
+    school_id: cred.schoolId ? toStableUuid(cred.schoolId) : null,
+    full_name: cred.displayNameAr || cred.displayNameFr,
+    role: toDbRole(cred.role),
+    username: cred.username || cred.id,
+    phone: cred.phone || null,
+    temp_password: cred.tempPassword || null,
+    is_active: true,
+  };
+  return runQuery('upsertProfile', async () => {
+    const { data: existing } = await supabase
+      .from('profiles')
+      .select('id')
+      .eq('username', payload.username)
+      .maybeSingle();
+    if (existing?.id) {
+      return supabase
+        .from('profiles')
+        .update(payload)
+        .eq('id', existing.id)
+        .select()
+        .single();
+    }
+    return supabase.from('profiles').insert([payload]).select().single();
+  });
 }
 
-// --- Student Grades ---
+// --- Student Grades (NEVER send custom id on insert) ---
 export function dbUpsertPrimaryEval(
   evalRec: PrimaryStudentEval,
   classId: string,
   tamazightEnabled: boolean,
   terms: TermKey[] = ['t1', 't2', 't3']
 ) {
-  const rows = terms.map((term) =>
-    serializePrimaryGradeTermRow(evalRec, classId, term, tamazightEnabled)
-  );
-  return runQuery('upsertPrimaryEval', () =>
-    supabase.from('student_grades').upsert(rows, { onConflict: 'id' }).select()
-  );
+  return runQuery<Record<string, unknown>[]>('upsertPrimaryEval', async () => {
+    const saved: Record<string, unknown>[] = [];
+    for (const term of terms) {
+      const fullRow = serializePrimaryGradeTermRow(evalRec, classId, term, tamazightEnabled);
+      const { id: _omitted, ...rowWithoutId } = fullRow;
+      void _omitted;
+      const { data: existing } = await supabase
+        .from('student_grades')
+        .select('id')
+        .eq('student_id', rowWithoutId.student_id)
+        .eq('academic_year', rowWithoutId.academic_year)
+        .eq('trimester', rowWithoutId.trimester)
+        .maybeSingle();
+      if (existing?.id) {
+        const { data, error } = await supabase
+          .from('student_grades')
+          .update(rowWithoutId)
+          .eq('id', existing.id)
+          .select()
+          .single();
+        if (error) return { data: null, error };
+        if (data) saved.push(data);
+      } else {
+        const { data, error } = await supabase
+          .from('student_grades')
+          .insert([rowWithoutId])
+          .select()
+          .single();
+        if (error) return { data: null, error };
+        if (data) saved.push(data);
+      }
+    }
+    return { data: saved, error: null };
+  });
 }
 
 export function dbUpsertGeneralGradeEntry(params: {
@@ -818,8 +1019,7 @@ export function dbUpsertGeneralGradeEntry(params: {
   entries: Record<string, GradeEntry>;
   published: boolean;
 }) {
-  const row = {
-    id: toStableUuid(`ggrade:${params.studentId}:${params.term}:${ACADEMIC_YEAR}`),
+  const rowWithoutId = {
     school_id: toStableUuid(params.schoolId),
     student_id: toStableUuid(params.studentId),
     class_id: toStableUuid(params.classId),
@@ -838,12 +1038,27 @@ export function dbUpsertGeneralGradeEntry(params: {
     is_published_to_parent: params.published,
     updated_at: new Date().toISOString(),
   };
-  return runQuery('upsertGeneralGradeEntry', () =>
-    supabase.from('student_grades').upsert(row, { onConflict: 'id' }).select().single()
-  );
+  return runQuery<Record<string, unknown>>('upsertGeneralGradeEntry', async () => {
+    const { data: existing } = await supabase
+      .from('student_grades')
+      .select('id')
+      .eq('student_id', rowWithoutId.student_id)
+      .eq('academic_year', rowWithoutId.academic_year)
+      .eq('trimester', rowWithoutId.trimester)
+      .maybeSingle();
+    if (existing?.id) {
+      return supabase
+        .from('student_grades')
+        .update(rowWithoutId)
+        .eq('id', existing.id)
+        .select()
+        .single();
+    }
+    return supabase.from('student_grades').insert([rowWithoutId]).select().single();
+  });
 }
 
-// --- Attendance Logs ---
+// --- Attendance Logs (NEVER send custom id on insert) ---
 export function dbUpsertAttendanceLog(params: {
   schoolId: string;
   classId?: string | null;
@@ -855,8 +1070,7 @@ export function dbUpsertAttendanceLog(params: {
   note?: string;
 }) {
   const dateStr = safeIsoDate(params.date) ?? new Date().toISOString().slice(0, 10);
-  const row = {
-    id: toStableUuid(`att:${params.targetType}:${params.targetId}:${dateStr}`),
+  const rowWithoutId = {
     school_id: toStableUuid(params.schoolId),
     class_id: params.classId ? toStableUuid(params.classId) : null,
     target_type: params.targetType,
@@ -866,9 +1080,24 @@ export function dbUpsertAttendanceLog(params: {
     deduction_dzd: Number(params.deductionDzd) || 0,
     note: params.note || null,
   };
-  return runQuery('upsertAttendanceLog', () =>
-    supabase.from('attendance_logs').upsert(row, { onConflict: 'id' }).select().single()
-  );
+  return runQuery<Record<string, unknown>>('upsertAttendanceLog', async () => {
+    const { data: existing } = await supabase
+      .from('attendance_logs')
+      .select('id')
+      .eq('target_type', rowWithoutId.target_type)
+      .eq('target_id', rowWithoutId.target_id)
+      .eq('attendance_date', rowWithoutId.attendance_date)
+      .maybeSingle();
+    if (existing?.id) {
+      return supabase
+        .from('attendance_logs')
+        .update(rowWithoutId)
+        .eq('id', existing.id)
+        .select()
+        .single();
+    }
+    return supabase.from('attendance_logs').insert([rowWithoutId]).select().single();
+  });
 }
 
 // --- Monthly Financial Snapshots ---
@@ -927,7 +1156,38 @@ export function dbDeleteActivity(id: string): Promise<DbResult<null>> {
   });
 }
 
-// --- Document Requests ---
+// --- Document Requests (NEVER send custom id on insert) ---
+export function dbInsertDocRequest(
+  req: Omit<DocumentRequest, 'id'>
+): Promise<DbResult<Record<string, unknown>>> {
+  const requesterRawId = req.staffId || req.studentId || `${req.schoolId}-${req.requesterRole}`;
+  const payload = {
+    school_id: toStableUuid(req.schoolId),
+    requester_role: toDbDocRequesterRole(req.requesterRole),
+    requester_id: toStableUuid(requesterRawId),
+    student_id: req.studentId ? toStableUuid(req.studentId) : null,
+    doc_type: req.docType,
+    status: toDbDocStatus(req.status),
+  };
+  return runQuery('insertDocRequest', () =>
+    supabase.from('document_requests').insert([payload]).select().single()
+  );
+}
+
+export function dbUpdateDocRequestStatus(
+  reqId: string,
+  status: DocumentRequest['status']
+): Promise<DbResult<Record<string, unknown>>> {
+  return runQuery('updateDocRequest', () =>
+    supabase
+      .from('document_requests')
+      .update({ status: toDbDocStatus(status) })
+      .eq('id', toStableUuid(reqId))
+      .select()
+      .single()
+  );
+}
+
 export function dbUpsertDocRequest(req: DocumentRequest) {
   return runQuery('upsertDocRequest', () =>
     supabase
