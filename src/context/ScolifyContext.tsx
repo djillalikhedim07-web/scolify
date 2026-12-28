@@ -137,6 +137,33 @@ import {
 } from '../utils/officialIds';
 import { TERM_META } from '../utils/pedagogy';
 import { pickField } from '../utils/excel';
+import {
+  dbAppendStaffTransfer,
+  dbDeleteActivity,
+  dbDeleteClass,
+  dbDeleteSchool,
+  dbDeleteStaff,
+  dbDeleteStudent,
+  dbUpdateGradeLock,
+  dbUpdateSchoolTamazight,
+  dbUpdateSchoolTuitionPackages,
+  dbUpsertAnnouncement,
+  dbUpsertAttendanceLog,
+  dbUpsertClass,
+  dbUpsertDailyReport,
+  dbUpsertDocRequest,
+  dbUpsertFinancialSnapshot,
+  dbUpsertGeneralGradeEntry,
+  dbUpsertHomework,
+  dbUpsertPrimaryEval,
+  dbUpsertProfile,
+  dbUpsertSchool,
+  dbUpsertStaff,
+  dbUpsertStaffBatch,
+  dbUpsertStudent,
+  dbUpsertStudentsBatch,
+  hydrateFromSupabase,
+} from '../lib/supabaseSync';
 
 const AUTH_STORAGE_KEY = 'scolify_auth_session_v1';
 
@@ -188,6 +215,8 @@ const INITIAL_SUBMITTED_CLASSES: Record<string, GradeSubmissionMeta> = {
 
 export interface ScolifyContextValue {
   // Core UI & Auth
+  isLoading: boolean;
+  dbConnected: boolean;
   lang: Language;
   darkMode: boolean;
   role: UserRole;
@@ -599,6 +628,83 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
   const [parentPreRegSchoolId, setParentPreRegSchoolId] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [dbConnected, setDbConnected] = useState<boolean>(false);
+  const didHydrateRef = useRef<boolean>(false);
+  const isHydratedRef = useRef<boolean>(false);
+  const gradeSyncTimersRef = useRef<Record<string, number>>({});
+
+  // Initial Supabase hydration + automatic first-run demo seeding
+  useEffect(() => {
+    if (didHydrateRef.current) return;
+    didHydrateRef.current = true;
+    let active = true;
+
+    (async () => {
+      try {
+        const result = await hydrateFromSupabase({
+          schools,
+          classes,
+          staff,
+          students,
+          primaryEvals,
+          financialSnapshots,
+          reports,
+          homework,
+          announcements,
+          docRequests,
+          tamazightEnabled,
+          gradeLockConfig,
+          tuitionPackages,
+        });
+        if (!active) return;
+        setDbConnected(result.connected);
+        if (result.schools && result.schools.length > 0) {
+          setSchools(result.schools);
+          if (!result.schools.some((s) => s.id === activeSchoolId)) {
+            setActiveSchoolId(result.schools[0].id);
+          }
+        }
+        if (result.classes && result.classes.length > 0) setClasses(result.classes);
+        if (result.students && result.students.length > 0) setStudents(result.students);
+        if (result.staff && result.staff.length > 0) setStaff(result.staff);
+        if (result.primaryEvals) setPrimaryEvals(result.primaryEvals);
+        if (result.financialSnapshots && result.financialSnapshots.length > 0) {
+          setFinancialSnapshots(result.financialSnapshots);
+        }
+        if (result.reports) setReports(result.reports);
+        if (result.homework && result.homework.length > 0) setHomework(result.homework);
+        if (result.announcements && result.announcements.length > 0) {
+          setAnnouncements(result.announcements);
+        }
+        if (result.docRequests && result.docRequests.length > 0) {
+          setDocRequests(result.docRequests);
+        }
+        if (result.gradeLockConfig) setGradeLockConfig(result.gradeLockConfig);
+        if (typeof result.tamazightEnabled === 'boolean') {
+          setTamazightEnabled(result.tamazightEnabled);
+        }
+      } catch (err) {
+        console.warn('[Scolify Supabase] hydration fallback to local cache:', err);
+      } finally {
+        if (active) {
+          isHydratedRef.current = true;
+          setIsLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Sync Tamazight preference to Supabase after initial hydration
+  useEffect(() => {
+    if (!isHydratedRef.current || !activeSchoolId) return;
+    void dbUpdateSchoolTamazight(activeSchoolId, tamazightEnabled);
+  }, [tamazightEnabled, activeSchoolId]);
 
   // Scoped active school slices
   const activeSchool = useMemo(
@@ -882,9 +988,17 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
     pkgId: string,
     updates: Partial<TuitionPackage>
   ) => {
-    setTuitionPackages((prev) =>
-      prev.map((p) => (p.id === pkgId ? { ...p, ...updates } : p))
+    const nextPackages = tuitionPackages.map((p) =>
+      p.id === pkgId ? { ...p, ...updates } : p
     );
+    setTuitionPackages(nextPackages);
+    const updated = nextPackages.find((p) => p.id === pkgId);
+    if (updated?.schoolId) {
+      void dbUpdateSchoolTuitionPackages(
+        updated.schoolId,
+        nextPackages.filter((p) => p.schoolId === updated.schoolId)
+      );
+    }
     showToast(
       tr(
         lang,
@@ -917,9 +1031,16 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
       '2ap';
     setPrimaryEvals((prev) => {
       const existing = prev[studentId] ?? buildEmptyPrimaryEval(st, detectedLevel);
+      const nextRec = updater(existing);
+      if (gradeSyncTimersRef.current[studentId]) {
+        window.clearTimeout(gradeSyncTimersRef.current[studentId]);
+      }
+      gradeSyncTimersRef.current[studentId] = window.setTimeout(() => {
+        void dbUpsertPrimaryEval(nextRec, st.classId, tamazightEnabled, ['t1', 't2', 't3']);
+      }, 350);
       return {
         ...prev,
-        [studentId]: updater(existing),
+        [studentId]: nextRec,
       };
     });
   };
@@ -958,7 +1079,7 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
         const next = { ...prev };
         clsStudents.forEach((st) => {
           const existing = next[st.id] ?? buildEmptyPrimaryEval(st, primaryLvl);
-          next[st.id] = {
+          const updatedRec: PrimaryStudentEval = {
             ...existing,
             level: primaryLvl,
             teacherSubmittedTerms: {
@@ -970,6 +1091,8 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
               },
             },
           };
+          next[st.id] = updatedRec;
+          void dbUpsertPrimaryEval(updatedRec, st.classId, tamazightEnabled, [term]);
         });
         return next;
       });
@@ -1035,6 +1158,7 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
     };
 
     setPrimaryEvals((prev) => ({ ...prev, [studentId]: updatedRec }));
+    void dbUpsertPrimaryEval(updatedRec, st.classId, tamazightEnabled, [term]);
 
     if (willPublish) {
       const notif = buildPrimaryParentNotif(updatedRec, st, term, nowIso);
@@ -1131,6 +1255,12 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
 
     setPrimaryEvals((prev) => ({ ...prev, ...updatedMap }));
     setParentNotifications((prev) => [...newParentNotifs, ...prev]);
+    Object.values(updatedMap).forEach((rec) => {
+      const st = targetStudents.find((s) => s.id === rec.studentId);
+      if (st?.classId) {
+        void dbUpsertPrimaryEval(rec, st.classId, tamazightEnabled, [term]);
+      }
+    });
 
     const scopeLabelAr = targetClass ? targetClass.nameAr : levelMeta.labelAr;
     const scopeLabelFr = targetClass ? targetClass.nameFr : levelMeta.labelFr;
@@ -1178,6 +1308,14 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
         delete nextTerm[studentId];
         return { ...prev, [term]: nextTerm };
       });
+      void dbUpsertGeneralGradeEntry({
+        schoolId: st.schoolId,
+        studentId,
+        classId: st.classId,
+        term,
+        entries: termGradebook[term]?.[studentId] ?? {},
+        published: false,
+      });
       showToast(
         tr(
           lang,
@@ -1205,6 +1343,14 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
           [studentId]: meta,
         },
       }));
+      void dbUpsertGeneralGradeEntry({
+        schoolId: st.schoolId,
+        studentId,
+        classId: st.classId,
+        term,
+        entries: termGradebook[term]?.[studentId] ?? {},
+        published: true,
+      });
       setParentNotifications((prev) => [
         {
           id: `pnotif-gen-${Date.now()}-${studentId}`,
@@ -1311,6 +1457,7 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
       publishedFinal: true,
     };
     setPrimaryEvals((prev) => ({ ...prev, [student.id]: updatedRec }));
+    void dbUpsertPrimaryEval(updatedRec, student.classId, tamazightEnabled, ['t3']);
 
     const outcome = computePrimaryAnnualOutcome(
       updatedRec.level,
@@ -1410,8 +1557,11 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
           monthlyFee: data.plan === 'pro' ? 12000 : 9500,
           accentColor: data.accentColor,
         };
-    setSchools((prev) => [{ ...newSchool, educationalStage: stage }, ...prev]);
+    const enrichedSchool: School = { ...newSchool, educationalStage: stage };
+    setSchools((prev) => [enrichedSchool, ...prev]);
     setClasses((prev) => [...prev, starterClass]);
+    void dbUpsertSchool(enrichedSchool, { hasTamazight: tamazightEnabled, gradeLock: gradeLockConfig });
+    void dbUpsertClass(starterClass);
     if (isPrimaryOnly) {
       const autoSubjects = buildCurriculumSubjectsForClass(starterClass, false);
       if (autoSubjects.length > 0) {
@@ -1425,9 +1575,15 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
   const handleUpdateSchool = (schoolId: string, patch: Partial<School>) => {
     const target = schools.find((s) => s.id === schoolId);
     if (!target) return;
+    const updatedSchool: School = { ...target, ...patch };
     setSchools((prev) =>
-      prev.map((sch) => (sch.id === schoolId ? { ...sch, ...patch } : sch))
+      prev.map((sch) => (sch.id === schoolId ? updatedSchool : sch))
     );
+    void dbUpsertSchool(updatedSchool, {
+      hasTamazight: tamazightEnabled,
+      gradeLock: gradeLockConfig,
+      tuitionPackages: tuitionPackages.filter((p) => p.schoolId === schoolId),
+    });
     const displayName =
       lang === 'ar' ? patch.nameAr ?? target.nameAr : patch.nameFr ?? target.nameFr;
     showToast(
@@ -1445,21 +1601,22 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
     if (!target) return;
     const nextPlan = target.pendingPlan ?? target.plan;
     const planDef = SAAS_PLANS[nextPlan];
+    const approvedSchool: School = {
+      ...target,
+      status: 'active',
+      plan: nextPlan,
+      monthlySaaSFee: planDef.priceDZD,
+      pendingPlan: undefined,
+      requestedPlanAt: undefined,
+      renewalDate: '2027-12-27',
+    };
     setSchools((prev) =>
-      prev.map((sch) =>
-        sch.id === schoolId
-          ? {
-              ...sch,
-              status: 'active',
-              plan: nextPlan,
-              monthlySaaSFee: planDef.priceDZD,
-              pendingPlan: undefined,
-              requestedPlanAt: undefined,
-              renewalDate: '2027-12-27',
-            }
-          : sch
-      )
+      prev.map((sch) => (sch.id === schoolId ? approvedSchool : sch))
     );
+    void dbUpsertSchool(approvedSchool, {
+      hasTamazight: tamazightEnabled,
+      gradeLock: gradeLockConfig,
+    });
     const name = lang === 'ar' ? target.nameAr : target.nameFr;
     const planName = lang === 'ar' ? planDef.nameAr : planDef.nameFr;
     showToast(
@@ -1471,6 +1628,9 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
 
   const handleSuspendSchool = (schoolId: string) => {
     const target = schools.find((s) => s.id === schoolId);
+    if (target) {
+      void dbUpsertSchool({ ...target, status: 'suspended' });
+    }
     setSchools((prev) =>
       prev.map((sch) =>
         sch.id === schoolId ? { ...sch, status: 'suspended' } : sch
@@ -1491,6 +1651,7 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
     const target = schools.find((s) => s.id === schoolId);
     const remaining = schools.filter((s) => s.id !== schoolId);
     setSchools(remaining);
+    void dbDeleteSchool(schoolId);
     setStudents((prev) => prev.filter((s) => s.schoolId !== schoolId));
     setClasses((prev) => prev.filter((c) => c.schoolId !== schoolId));
     setStaff((prev) => prev.filter((m) => m.schoolId !== schoolId));
@@ -1542,6 +1703,16 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
       )
     );
     const target = schools.find((s) => s.id === schoolId);
+    if (target) {
+      void dbUpsertSchool({
+        ...target,
+        plan,
+        monthlySaaSFee: planDef.priceDZD,
+        pendingPlan: undefined,
+        requestedPlanAt: undefined,
+        status: target.status === 'pending_approval' ? 'active' : target.status,
+      });
+    }
     const schName = target ? (lang === 'ar' ? target.shortNameAr : target.shortNameFr) : '';
     const planName = lang === 'ar' ? planDef.nameAr : planDef.nameFr;
     showToast(
@@ -1567,6 +1738,12 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
           : sch
       )
     );
+    void dbUpsertSchool({
+      ...target,
+      status: 'pending_approval',
+      pendingPlan: plan,
+      requestedPlanAt: TODAY_ISO,
+    });
     const planName = lang === 'ar' ? planDef.nameAr : planDef.nameFr;
     showToast(
       lang === 'ar'
@@ -1715,6 +1892,7 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
       };
       setStudents((prev) => [newStudent, ...prev]);
       ensurePrimaryEvalForStudent(newStudent, targetClassId);
+      void dbUpsertStudent(newStudent);
 
       setInvoiceHistory((prev) => ({
         ...prev,
@@ -1812,6 +1990,7 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
     };
     setStudents((prev) => [newStudent, ...prev]);
     ensurePrimaryEvalForStudent(newStudent, targetClassId);
+    void dbUpsertStudent(newStudent);
     showToast(
       lang === 'ar'
         ? `تمت الموافقة وإضافة ${req.childNameAr} إلى قائمة التلاميذ`
@@ -1887,20 +2066,20 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
 
   const handleAddHomework = (item: Omit<HomeworkItem, 'id' | 'schoolId' | 'createdAt'>) => {
     if (!activeSchool) return;
-    setHomework((prev) => [
-      {
-        ...item,
-        id: `hw-${Date.now()}`,
-        schoolId: activeSchool.id,
-        createdAt: TODAY_ISO,
-      },
-      ...prev,
-    ]);
+    const newHw: HomeworkItem = {
+      ...item,
+      id: `hw-${Date.now()}`,
+      schoolId: activeSchool.id,
+      createdAt: TODAY_ISO,
+    };
+    setHomework((prev) => [newHw, ...prev]);
+    void dbUpsertHomework(newHw);
     showToast(lang === 'ar' ? 'تم نشر الواجب المنزلي بنجاح' : 'Devoir publié aux parents');
   };
 
   const handleDeleteHomework = (id: string) => {
     setHomework((prev) => prev.filter((h) => h.id !== id));
+    void dbDeleteActivity(id);
     showToast(lang === 'ar' ? 'تم حذف الواجب' : 'Devoir supprimé', 'info');
   };
 
@@ -1930,6 +2109,7 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
       );
       if (updatedStudent) {
         ensurePrimaryEvalForStudent(updatedStudent, updatedStudent.classId);
+        void dbUpsertStudent(updatedStudent);
       }
       showToast(t.savedToast);
     } else if (activeSchool) {
@@ -1947,9 +2127,11 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
       };
       setStudents((prev) => [newStudent, ...prev]);
       ensurePrimaryEvalForStudent(newStudent, newStudent.classId);
+      void dbUpsertStudent(newStudent);
       const cls = classes.find((c) => c.id === newStudent.classId);
       const cred = buildParentCredential(newStudent, activeSchool, cls);
       setCredentials((prev) => [cred, ...prev]);
+      void dbUpsertProfile(cred);
       setActiveCredentialCard(cred);
       showToast(t.addedToast);
     }
@@ -1957,6 +2139,7 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
 
   const handleDeleteStudent = (studentId: string) => {
     setStudents((prev) => prev.filter((st) => st.id !== studentId));
+    void dbDeleteStudent(studentId);
     showToast(TRANSLATIONS[lang].admin.students.modal.deletedToast, 'info');
   };
 
@@ -1968,11 +2151,13 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
         if (nextStatus === 'paid') {
           setRemindedIds((ids) => ids.filter((id) => id !== studentId));
         }
-        return {
+        const updatedSt: Student = {
           ...st,
           paymentStatus: nextStatus,
           lastPaymentDate: nextStatus === 'paid' ? TODAY_ISO : st.lastPaymentDate,
         };
+        void dbUpsertStudent(updatedSt);
+        return updatedSt;
       })
     );
   };
@@ -1992,6 +2177,17 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
     const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(
       now.getMinutes()
     ).padStart(2, '0')}`;
+    const targetSt = students.find((s) => s.id === studentId);
+    if (targetSt) {
+      void dbUpsertAttendanceLog({
+        schoolId: targetSt.schoolId,
+        classId: targetSt.classId,
+        targetType: 'student',
+        targetId: studentId,
+        date: TODAY_ISO,
+        status,
+      });
+    }
     setStudents((prev) =>
       prev.map((st) =>
         st.id === studentId
@@ -2011,6 +2207,18 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
   };
 
   const handleMarkAllPresent = (classId: string) => {
+    students
+      .filter((st) => st.classId === classId)
+      .forEach((st) => {
+        void dbUpsertAttendanceLog({
+          schoolId: st.schoolId,
+          classId: st.classId,
+          targetType: 'student',
+          targetId: st.id,
+          date: TODAY_ISO,
+          status: 'present',
+        });
+      });
     setStudents((prev) =>
       prev.map((st) =>
         st.classId === classId
@@ -2062,6 +2270,16 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
       );
       return { ...prev, [key]: updated };
     });
+    if (st) {
+      void dbUpsertAttendanceLog({
+        schoolId: st.schoolId,
+        classId: st.classId,
+        targetType: 'student',
+        targetId: studentId,
+        date,
+        status,
+      });
+    }
     showToast(
       status === 'excused'
         ? lang === 'ar'
@@ -2090,6 +2308,17 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
         : [...base, entry].sort((a, b) => a.date.localeCompare(b.date));
       return { ...prev, [key]: next };
     });
+    if (member) {
+      void dbUpsertAttendanceLog({
+        schoolId: member.schoolId,
+        classId: member.assignedGroupId !== 'all' ? member.assignedGroupId : null,
+        targetType: 'staff',
+        targetId: staffId,
+        date: entry.date,
+        status: entry.status,
+        note: entry.noteAr ?? entry.noteFr,
+      });
+    }
     const mName = member
       ? lang === 'ar'
         ? member.fullNameAr
@@ -2204,6 +2433,7 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
       setClasses((prev) =>
         prev.map((cls) => (cls.id === editingId ? { ...cls, ...enrichedData } : cls))
       );
+      void dbUpsertClass(updatedClass);
       syncTeacherAssignment(editingId, enrichedData.teacherAr, enrichedData.teacherFr);
 
       if (detectedPrimary) {
@@ -2239,6 +2469,7 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
         archived: false,
       };
       setClasses((prev) => [newClass, ...prev]);
+      void dbUpsertClass(newClass);
       syncTeacherAssignment(newClassId, enrichedData.teacherAr, enrichedData.teacherFr);
 
       if (detectedPrimary) {
@@ -2271,6 +2502,9 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
     setClasses((prev) =>
       prev.map((cls) => (cls.id === classId ? { ...cls, archived: willArchive } : cls))
     );
+    if (target) {
+      void dbUpsertClass({ ...target, archived: willArchive });
+    }
     showToast(
       willArchive
         ? lang === 'ar'
@@ -2285,6 +2519,7 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
 
   const handleDeleteClass = (classId: string) => {
     setClasses((prev) => prev.filter((cls) => cls.id !== classId));
+    void dbDeleteClass(classId);
     setCurriculumSubjects((prev) => prev.filter((s) => s.classId !== classId));
     setStaff((prev) =>
       prev.map((m) => {
@@ -2333,15 +2568,14 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
         )
       );
       if (movingStudent) {
-        ensurePrimaryEvalForStudent(
-          {
-            ...movingStudent,
-            classId: payload.toClassId,
-            educationLevelAr: targetClass?.educationLevelAr ?? movingStudent.educationLevelAr,
-            educationLevelFr: targetClass?.educationLevelFr ?? movingStudent.educationLevelFr,
-          },
-          payload.toClassId
-        );
+        const updatedMoved: Student = {
+          ...movingStudent,
+          classId: payload.toClassId,
+          educationLevelAr: targetClass?.educationLevelAr ?? movingStudent.educationLevelAr,
+          educationLevelFr: targetClass?.educationLevelFr ?? movingStudent.educationLevelFr,
+        };
+        ensurePrimaryEvalForStudent(updatedMoved, payload.toClassId);
+        void dbUpsertStudent(updatedMoved, { transferHistory: [record] });
       }
       showToast(
         lang === 'ar'
@@ -2367,14 +2601,17 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
         )
       );
       if (movingStudent) {
-        ensurePrimaryEvalForStudent(
-          {
-            ...movingStudent,
-            schoolId: payload.toSchoolId,
-            classId: payload.toClassId,
-          },
-          payload.toClassId
-        );
+        const updatedMoved: Student = {
+          ...movingStudent,
+          schoolId: payload.toSchoolId,
+          classId: payload.toClassId,
+          educationLevelAr: targetClass?.educationLevelAr ?? movingStudent.educationLevelAr,
+          educationLevelFr: targetClass?.educationLevelFr ?? movingStudent.educationLevelFr,
+          wilayaAr: targetSchool?.wilayaAr ?? movingStudent.wilayaAr,
+          wilayaFr: targetSchool?.wilayaFr ?? movingStudent.wilayaFr,
+        };
+        ensurePrimaryEvalForStudent(updatedMoved, payload.toClassId);
+        void dbUpsertStudent(updatedMoved, { transferHistory: [record] });
       }
       showToast(
         lang === 'ar'
@@ -2410,6 +2647,7 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
       assignedGroupId: groupIds[0] ?? 'all',
     };
     setStaff((prev) => [newMember, ...prev]);
+    void dbUpsertStaff(newMember);
     if (groupIds.length > 0) {
       setClasses((prev) =>
         prev.map((cls) =>
@@ -2422,6 +2660,7 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
     const assignedCls = classes.find((c) => c.id === newMember.assignedGroupId);
     const cred = buildStaffCredential(newMember, activeSchool, assignedCls);
     setCredentials((prev) => [cred, ...prev]);
+    void dbUpsertProfile(cred);
     setActiveCredentialCard(cred);
     showToast(TRANSLATIONS[lang].admin.staff.addedToast);
   };
@@ -2440,19 +2679,17 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
     const nextNameAr = updates.fullNameAr ?? existing.fullNameAr;
     const nextNameFr = updates.fullNameFr ?? existing.fullNameFr;
 
+    const updatedStaffMember: StaffMember = {
+      ...existing,
+      ...updates,
+      employeeIdCode: existing.employeeIdCode,
+      assignedGroupIds: nextGroupIds,
+      assignedGroupId: nextGroupIds[0] ?? 'all',
+    };
     setStaff((prev) =>
-      prev.map((m) =>
-        m.id === staffId
-          ? {
-              ...m,
-              ...updates,
-              employeeIdCode: m.employeeIdCode,
-              assignedGroupIds: nextGroupIds,
-              assignedGroupId: nextGroupIds[0] ?? 'all',
-            }
-          : m
-      )
+      prev.map((m) => (m.id === staffId ? updatedStaffMember : m))
     );
+    void dbUpsertStaff(updatedStaffMember);
 
     if (nextGroupIds.length > 0) {
       setClasses((prev) =>
@@ -2551,6 +2788,7 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
       );
     }
 
+    void dbDeleteStaff(staffId);
     showToast(
       lang === 'ar'
         ? replacement
@@ -2637,6 +2875,9 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
     };
 
     setStaffTransfers((prev) => [record, ...prev]);
+    if (member) {
+      void dbAppendStaffTransfer(member.id, record);
+    }
 
     if (member) {
       if (payload.type === 'intra') {
@@ -2802,11 +3043,13 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
       date: TODAY_ISO,
     };
     setAnnouncements((prev) => [newAnn, ...prev]);
+    void dbUpsertAnnouncement(newAnn);
     showToast(TRANSLATIONS[lang].admin.announcements.publishedToast);
   };
 
   const handleDeleteAnnouncement = (id: string) => {
     setAnnouncements((prev) => prev.filter((a) => a.id !== id));
+    void dbDeleteActivity(id);
     showToast(TRANSLATIONS[lang].admin.announcements.deletedToast, 'info');
   };
 
@@ -2915,17 +3158,35 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
   ) => {
     setTermGradebook((prev) => {
       const termData = prev[activeTerm] ?? {};
+      const nextStudentEntries = {
+        ...(termData[studentId] ?? {}),
+        [subjectId]: {
+          ...(termData[studentId]?.[subjectId] ?? {}),
+          ...patch,
+        },
+      };
+      const st = students.find((s) => s.id === studentId);
+      if (st?.classId) {
+        const timerKey = `g:${studentId}:${activeTerm}`;
+        if (gradeSyncTimersRef.current[timerKey]) {
+          window.clearTimeout(gradeSyncTimersRef.current[timerKey]);
+        }
+        gradeSyncTimersRef.current[timerKey] = window.setTimeout(() => {
+          void dbUpsertGeneralGradeEntry({
+            schoolId: st.schoolId,
+            studentId,
+            classId: st.classId,
+            term: activeTerm,
+            entries: nextStudentEntries,
+            published: Boolean(publishedStudentReports[activeTerm]?.[studentId]),
+          });
+        }, 350);
+      }
       return {
         ...prev,
         [activeTerm]: {
           ...termData,
-          [studentId]: {
-            ...(termData[studentId] ?? {}),
-            [subjectId]: {
-              ...(termData[studentId]?.[subjectId] ?? {}),
-              ...patch,
-            },
-          },
+          [studentId]: nextStudentEntries,
         },
       };
     });
@@ -2945,6 +3206,9 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
 
   const handleUpdateGradeLock = (next: GradeLockConfig) => {
     setGradeLockConfig(next);
+    if (activeSchool?.id) {
+      void dbUpdateGradeLock(activeSchool.id, next);
+    }
     showToast(
       next.locked
         ? lang === 'ar'
@@ -2989,6 +3253,7 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
       createdAt: TODAY_ISO,
     };
     setDocRequests((prev) => [req, ...prev]);
+    void dbUpsertDocRequest(req);
     showToast(
       lang === 'ar'
         ? 'تم إرسال طلب الوثيقة إلى إدارة المؤسسة بنجاح'
@@ -3007,20 +3272,18 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
     const sch = schools.find((s) => s.id === request.schoolId) ?? activeSchool;
     const refNumber = `DOC-${sch?.code ?? 'SC'}-26-${String(Date.now()).slice(-4)}`;
 
+    const fulfilledReq: DocumentRequest = {
+      ...request,
+      status: 'fulfilled',
+      fulfilledAt: TODAY_ISO,
+      referenceNumber: refNumber,
+      deductionAmount: member ? deductionAmount : undefined,
+      netSalary,
+    };
     setDocRequests((prev) =>
-      prev.map((r) =>
-        r.id === request.id
-          ? {
-              ...r,
-              status: 'fulfilled',
-              fulfilledAt: TODAY_ISO,
-              referenceNumber: refNumber,
-              deductionAmount: member ? deductionAmount : undefined,
-              netSalary,
-            }
-          : r
-      )
+      prev.map((r) => (r.id === request.id ? fulfilledReq : r))
     );
+    void dbUpsertDocRequest(fulfilledReq);
     showToast(
       lang === 'ar'
         ? `تم إنجاز وإرسال الوثيقة (${refNumber}) إلى حساب ${request.requesterNameAr}`
@@ -3095,6 +3358,7 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
     if (created.length > 0) {
       setStudents((prev) => [...created, ...prev]);
       created.forEach((st) => ensurePrimaryEvalForStudent(st, st.classId));
+      void dbUpsertStudentsBatch(created);
       showToast(
         lang === 'ar'
           ? `تم استيراد ${created.length} تلميذ بنجاح من ملف Excel`
@@ -3168,6 +3432,7 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
 
     if (created.length > 0) {
       setStaff((prev) => [...created, ...prev]);
+      void dbUpsertStaffBatch(created);
       showToast(
         lang === 'ar'
           ? `تم استيراد ${created.length} موظف بنجاح من ملف Excel`
@@ -3310,6 +3575,10 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
       ...prev,
       [report.studentId]: report,
     }));
+    const st = students.find((s) => s.id === report.studentId);
+    if (st) {
+      void dbUpsertDailyReport(report, st.schoolId, st.classId);
+    }
     showToast(TRANSLATIONS[lang].teacher.sentToast.replace('{name}', studentName));
   };
 
@@ -3317,9 +3586,14 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
     setReports((prev) => {
       const existing = prev[studentId];
       if (!existing) return prev;
+      const updatedRep = { ...existing, acknowledgedByParent: true };
+      const st = students.find((s) => s.id === studentId);
+      if (st) {
+        void dbUpsertDailyReport(updatedRep, st.schoolId, st.classId);
+      }
       return {
         ...prev,
-        [studentId]: { ...existing, acknowledgedByParent: true },
+        [studentId]: updatedRep,
       };
     });
     showToast(TRANSLATIONS[lang].parent.ackToast);
@@ -3337,21 +3611,19 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
     const isOnline = Boolean(transactionRef);
     const ref = transactionRef ?? `SCL-2026-12${String(Math.floor(10 + Math.random() * 89))}`;
 
+    const updatedTarget: Student = {
+      ...target,
+      paymentStatus: 'paid',
+      lastPaymentDate: TODAY_ISO,
+      paidOnline: isOnline ? true : target.paidOnline,
+      paymentMethodAr: methodAr,
+      paymentMethodFr: methodFr,
+      paymentRef: ref,
+    };
     setStudents((prev) =>
-      prev.map((st) =>
-        st.id === studentId
-          ? {
-              ...st,
-              paymentStatus: 'paid',
-              lastPaymentDate: TODAY_ISO,
-              paidOnline: isOnline ? true : st.paidOnline,
-              paymentMethodAr: methodAr,
-              paymentMethodFr: methodFr,
-              paymentRef: ref,
-            }
-          : st
-      )
+      prev.map((st) => (st.id === studentId ? updatedTarget : st))
     );
+    void dbUpsertStudent(updatedTarget);
     setRemindedIds((ids) => ids.filter((id) => id !== studentId));
 
     const record: InvoiceRecord = {
@@ -3455,6 +3727,7 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
       staffPayroll,
     };
     setFinancialSnapshots((prev) => [...prev, snapshot]);
+    void dbUpsertFinancialSnapshot(snapshot);
     showToast(
       lang === 'ar'
         ? `تم إغلاق وأرشفة الشهر المالي ${monthKey} بشكل دائم وثابت.`
@@ -3496,6 +3769,8 @@ export function ScolifyProvider({ children }: { children: ReactNode }) {
   };
 
   const value: ScolifyContextValue = {
+    isLoading,
+    dbConnected,
     lang,
     darkMode,
     role,

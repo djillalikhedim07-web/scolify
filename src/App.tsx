@@ -16,6 +16,7 @@ import { WelcomeModal } from './components/WelcomeModal';
 
 function AppShell() {
   const {
+    isLoading,
     lang,
     darkMode,
     role,
@@ -189,6 +190,20 @@ function AppShell() {
         />
         <Toast toast={toast} onDismiss={dismissToast} />
         <OfflineIndicator lang={lang} />
+        {isLoading && (
+          <div className="fixed bottom-4 inset-x-0 z-50 flex justify-center pointer-events-none no-print">
+            <div className="px-3.5 py-2 rounded-full bg-slate-900/90 text-white text-xs font-semibold shadow-lg flex items-center gap-2">
+              <span className="w-3 h-3 rounded-full border-2 border-white/30 border-t-white animate-spin" />
+              <span>
+                {lang === 'ar'
+                  ? 'جاري مزامنة البيانات السحابية...'
+                  : lang === 'fr'
+                  ? 'Synchronisation des données...'
+                  : 'Syncing cloud data...'}
+              </span>
+            </div>
+          </div>
+        )}
       </>
     );
   }
@@ -220,10 +235,10 @@ function AppShell() {
         {role !== 'superadmin' && (() => {
           const parentChildSchool =
             role === 'parent'
-              ? schools.find(
+              ? schools?.find(
                   (s) =>
                     s.id ===
-                    students.find((st) => st.id === authSession.studentId)?.schoolId
+                    students?.find((st) => st.id === authSession?.studentId)?.schoolId
                 )
               : undefined;
           const userSchool = role === 'parent' ? (parentChildSchool ?? activeSchool) : activeSchool;
@@ -486,9 +501,23 @@ function AppShell() {
 
       <Toast toast={toast} onDismiss={dismissToast} />
       <OfflineIndicator lang={lang} />
+      {isLoading && (
+        <div className="fixed bottom-4 inset-x-0 z-50 flex justify-center pointer-events-none no-print">
+          <div className="px-3.5 py-2 rounded-full bg-slate-900/90 text-white text-xs font-semibold shadow-lg flex items-center gap-2">
+            <span className="w-3 h-3 rounded-full border-2 border-white/30 border-t-white animate-spin" />
+            <span>
+              {lang === 'ar'
+                ? 'جاري مزامنة البيانات السحابية...'
+                : lang === 'fr'
+                ? 'Synchronisation des données...'
+                : 'Syncing cloud data...'}
+            </span>
+          </div>
+        </div>
+      )}
 
       {parentPreRegSchoolId && (() => {
-        const targetSchool = schools.find((s) => s.id === parentPreRegSchoolId) ?? activeSchool;
+        const targetSchool = schools?.find((s) => s.id === parentPreRegSchoolId) ?? activeSchool;
         return targetSchool ? (
           <PublicRegistrationModal
             open={true}
