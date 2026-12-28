@@ -1,0 +1,6 @@
+{
+  "name": "Scolify",
+  "description": "منصة متكاملة لإدارة رياض الأطفال والحضانات والمدارس الخاصة في الجزائر — لوحة إدارة، تقارير المربيات، وتطبيق الأولياء.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
