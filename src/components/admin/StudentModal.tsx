@@ -5,6 +5,7 @@ import type {
   CurriculumSubject,
   Language,
   PaymentStatus,
+  School,
   Student,
   SubjectExemption,
   TransferRecord,
@@ -14,9 +15,9 @@ import { getStudentOfficialId } from '../../utils/officialIds';
 import {
   ALGERIAN_EDUCATION_LEVELS,
   findLevelByLabel,
+  getAllowedLevelsForStage,
+  getSchoolStageScope,
   inferLevelFromAge,
-  KINDERGARTEN_LEVELS,
-  PRIMARY_LEVELS,
 } from '../../data/educationLevels';
 
 interface StudentModalProps {
@@ -27,6 +28,7 @@ interface StudentModalProps {
     editingId?: string
   ) => void;
   editingStudent: Student | null;
+  school?: School;
   classes: ClassGroup[];
   lang: Language;
   transferHistory?: TransferRecord[];
@@ -42,6 +44,7 @@ export const StudentModal: React.FC<StudentModalProps> = ({
   onClose,
   onSave,
   editingStudent,
+  school,
   classes,
   lang,
   transferHistory = [],
@@ -51,6 +54,7 @@ export const StudentModal: React.FC<StudentModalProps> = ({
   onAddExemption,
   onRemoveExemption,
 }) => {
+  const allowedLevels = getAllowedLevelsForStage(getSchoolStageScope(school));
   const t = TRANSLATIONS[lang].admin.students.modal;
   const stT = TRANSLATIONS[lang].admin.students;
 
@@ -67,7 +71,7 @@ export const StudentModal: React.FC<StudentModalProps> = ({
   const [wilayaAr, setWilayaAr] = useState('الجزائر العاصمة');
   const [allergiesAr, setAllergiesAr] = useState('');
   const [birthDate, setBirthDate] = useState('');
-  const [educationLevelAr, setEducationLevelAr] = useState(KINDERGARTEN_LEVELS[2].ar);
+  const [educationLevelAr, setEducationLevelAr] = useState(allowedLevels.defaultLevel.ar);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -94,7 +98,7 @@ export const StudentModal: React.FC<StudentModalProps> = ({
       const firstClass = classes[0];
       setFullNameAr('');
       setFullNameFr('');
-      setAgeYears('4');
+      setAgeYears(String(allowedLevels.defaultLevel.defaultAge));
       setClassId(firstClass?.id ?? '');
       setParentNameAr('');
       setParentNameFr('');
@@ -105,9 +109,9 @@ export const StudentModal: React.FC<StudentModalProps> = ({
       setWilayaAr('حيدرة، الجزائر');
       setAllergiesAr('');
       setBirthDate('');
-      setEducationLevelAr(KINDERGARTEN_LEVELS[2].ar);
+      setEducationLevelAr(allowedLevels.defaultLevel.ar);
     }
-  }, [open, editingStudent, classes]);
+  }, [open, editingStudent, classes, school?.educationalStage]);
 
   if (!open) return null;
 
@@ -275,20 +279,24 @@ export const StudentModal: React.FC<StudentModalProps> = ({
                 }}
                 className={inputClass}
               >
-                <optgroup label={lang === 'ar' ? 'أقسام رياض الأطفال والتحضيري' : 'Crèche & Préscolaire'}>
-                  {KINDERGARTEN_LEVELS.map((l) => (
-                    <option key={l.id} value={l.ar}>
-                      {lang === 'ar' ? l.ar : l.fr}
-                    </option>
-                  ))}
-                </optgroup>
-                <optgroup label={lang === 'ar' ? 'الطور الابتدائي (للمدارس الخاصة)' : 'Cycle Primaire'}>
-                  {PRIMARY_LEVELS.map((l) => (
-                    <option key={l.id} value={l.ar}>
-                      {lang === 'ar' ? l.ar : l.fr}
-                    </option>
-                  ))}
-                </optgroup>
+                {allowedLevels.allowKindergarten && (
+                  <optgroup label={lang === 'ar' ? 'أقسام رياض الأطفال والتحضيري' : 'Crèche & Préscolaire'}>
+                    {allowedLevels.kindergarten.map((l) => (
+                      <option key={l.id} value={l.ar}>
+                        {lang === 'ar' ? l.ar : l.fr}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {allowedLevels.allowPrimary && (
+                  <optgroup label={lang === 'ar' ? 'الطور الابتدائي (1AP–5AP)' : 'Cycle Primaire (1AP–5AP)'}>
+                    {allowedLevels.primary.map((l) => (
+                      <option key={l.id} value={l.ar}>
+                        {lang === 'ar' ? l.ar : l.fr}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
               </select>
             </label>
 

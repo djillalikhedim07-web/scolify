@@ -42,6 +42,7 @@ import type {
   DocumentRequestType,
   GradeEntry,
   GradeLockConfig,
+  GradeSubmissionMeta,
   HomeworkAttachment,
   HomeworkItem,
   Language,
@@ -51,7 +52,9 @@ import type {
   NapQuality,
   PickupPerson,
   PickupVerificationLog,
+  PrimaryStudentEval,
   PublishedClassMeta,
+  PublishedStudentReportMeta,
   School,
   StaffMember,
   Student,
@@ -67,6 +70,8 @@ import { QRCodeMark } from '../QRCodeMark';
 import { SchoolSelector } from '../SchoolSelector';
 import { SAAS_PLANS } from '../../data/plans';
 import { GradebookPanel } from './GradebookPanel';
+import { PrimaryEvaluationPanel } from '../admin/PrimaryEvaluationPanel';
+import { detectPrimaryLevelFromClass } from '../../data/algerianPrimaryRules';
 import { FulfilledDocumentModal } from '../FulfilledDocumentModal';
 import { BrandAboutFooter } from '../admin/BrandAboutFooter';
 import {
@@ -92,6 +97,14 @@ interface TeacherViewProps {
   exemptions: SubjectExemption[];
   gradebook: Record<string, Record<string, GradeEntry>>;
   publishedClasses: Record<string, PublishedClassMeta>;
+  publishedStudentReports?: Record<TermKey, Record<string, PublishedStudentReportMeta>>;
+  submittedClasses?: Record<string, GradeSubmissionMeta>;
+  primaryEvals?: Record<string, PrimaryStudentEval>;
+  tamazightEnabled?: boolean;
+  onUpdatePrimaryEval?: (
+    studentId: string,
+    updater: (prev: PrimaryStudentEval) => PrimaryStudentEval
+  ) => void;
   hasQrPickup: boolean;
   hasGrades: boolean;
   lang: Language;
@@ -105,7 +118,7 @@ interface TeacherViewProps {
     subjectId: string,
     patch: Partial<GradeEntry>
   ) => void;
-  onPublishClassGrades: (classId: string) => void;
+  onSubmitClassGradesForReview: (classId: string, term?: TermKey) => void;
   initialClassId?: string;
   activeStaffId?: string;
   docRequests?: DocumentRequest[];
@@ -140,6 +153,11 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
   exemptions,
   gradebook,
   publishedClasses,
+  publishedStudentReports,
+  submittedClasses = {},
+  primaryEvals = {},
+  tamazightEnabled = false,
+  onUpdatePrimaryEval,
   hasQrPickup,
   hasGrades,
   lang,
@@ -149,7 +167,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
   onAddHomework,
   onDeleteHomework,
   onUpdateGradeEntry,
-  onPublishClassGrades,
+  onSubmitClassGradesForReview,
   initialClassId,
   activeStaffId,
   docRequests = [],
@@ -754,24 +772,45 @@ export const TeacherView: React.FC<TeacherViewProps> = ({
         })}
       </div>
 
-      {/* Educator Interactive Gradebook Workspace */}
+      {/* Educator Interactive Gradebook Workspace (Primary 1AP-5AP or Kindergarten) */}
       {teacherTab === 'gradebook' && selectedClass && (
-        <GradebookPanel
-          school={activeSchool}
-          classGroup={selectedClass}
-          students={classStudents}
-          subjects={selectedClassSubjects}
-          exemptions={exemptions}
-          gradebook={gradebook}
-          termGradebook={termGradebook}
-          activeTerm={activeTerm}
-          onChangeTerm={onChangeTerm}
-          gradeLockConfig={gradeLockConfig}
-          publishedMeta={publishedClasses[selectedClass.id]}
-          lang={lang}
-          onUpdateGradeEntry={onUpdateGradeEntry}
-          onPublishClassGrades={onPublishClassGrades}
-        />
+        detectPrimaryLevelFromClass(selectedClass) ? (
+          <PrimaryEvaluationPanel
+            school={activeSchool}
+            students={students}
+            classes={classes}
+            fixedClassId={selectedClass.id}
+            mode="teacher"
+            primaryEvals={primaryEvals}
+            submittedClasses={submittedClasses}
+            tamazightEnabled={tamazightEnabled}
+            lang={lang}
+            activeTerm={activeTerm}
+            onChangeTerm={onChangeTerm}
+            onUpdateEval={(studentId, updater) => onUpdatePrimaryEval?.(studentId, updater)}
+            onSubmitForReview={(classId, term) => onSubmitClassGradesForReview(classId, term)}
+          />
+        ) : (
+          <GradebookPanel
+            school={activeSchool}
+            classGroup={selectedClass}
+            students={classStudents}
+            subjects={selectedClassSubjects}
+            exemptions={exemptions}
+            gradebook={gradebook}
+            termGradebook={termGradebook}
+            activeTerm={activeTerm}
+            onChangeTerm={onChangeTerm}
+            gradeLockConfig={gradeLockConfig}
+            publishedMeta={publishedClasses[selectedClass.id]}
+            publishedStudentReports={publishedStudentReports}
+            submittedMeta={submittedClasses[`${selectedClass.id}:${activeTerm}`]}
+            mode="teacher"
+            lang={lang}
+            onUpdateGradeEntry={onUpdateGradeEntry}
+            onSubmitForReview={(classId, term) => onSubmitClassGradesForReview(classId, term)}
+          />
+        )
       )}
 
       {/* Educator Administrative Document Requests Workspace */}

@@ -57,6 +57,7 @@ import type {
   PortfolioItem,
   PrimaryStudentEval,
   PublishedClassMeta,
+  PublishedStudentReportMeta,
   School,
   Student,
   StudentTransportAssignment,
@@ -112,6 +113,7 @@ interface ParentViewProps {
   exemptions: SubjectExemption[];
   gradebook: Record<string, Record<string, GradeEntry>>;
   publishedClasses: Record<string, PublishedClassMeta>;
+  publishedStudentReports?: Record<TermKey, Record<string, PublishedStudentReportMeta>>;
   portfolioItems: PortfolioItem[];
   lang: Language;
   onAcknowledgeReport: (studentId: string) => void;
@@ -156,6 +158,7 @@ export const ParentView: React.FC<ParentViewProps> = ({
   exemptions,
   gradebook,
   publishedClasses,
+  publishedStudentReports,
   portfolioItems,
   lang,
   onAcknowledgeReport,
@@ -177,17 +180,18 @@ export const ParentView: React.FC<ParentViewProps> = ({
   const teacherT = TRANSLATIONS[lang].teacher;
   const stT = TRANSLATIONS[lang].admin.students;
 
-  // Showcase multi-school parent account (Karim Benaisa has children in Algiers & Oran)
+  // Showcase multi-school parent account across Kindergarten & Primary (1AP–5AP)
   const demoChildren = useMemo(() => {
+    const baseIds = ['st-1', 'st-101', 'st-201', 'st-301', 'st-302', 'st-401', 'st-501', 'st-3'];
     const preferredOrder = initialChildId
-      ? [initialChildId, 'st-1', 'st-3', 'st-2', 'st-6'].filter(
+      ? [initialChildId, ...baseIds].filter(
           (id, idx, arr) => arr.indexOf(id) === idx
         )
-      : ['st-1', 'st-3', 'st-2', 'st-6'];
+      : baseIds;
     const picked = preferredOrder
       .map((id) => students.find((s) => s.id === id))
       .filter((s): s is Student => Boolean(s));
-    return picked.length >= 2 ? picked : students.slice(0, 4);
+    return picked.length >= 2 ? picked : students.slice(0, 6);
   }, [students, initialChildId]);
 
   const [selectedChildId, setSelectedChildId] = useState<string>(
@@ -301,6 +305,9 @@ export const ParentView: React.FC<ParentViewProps> = ({
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const readyDocsCount = childDocRequests.filter((r) => r.status === 'fulfilled').length;
   const childPublishedMeta = publishedClasses[child.classId];
+  const isGeneralTermPublished = Boolean(
+    publishedStudentReports?.[currentTerm]?.[child.id]
+  );
   const childPortfolio = portfolioItems.filter((p) => p.studentId === child.id);
   const visiblePortfolio = childPortfolio.length > 0 ? childPortfolio : portfolioItems.slice(0, 3);
   const canQrPickup = hasFeature(childSchool.plan, 'qrPickup');
@@ -1439,7 +1446,7 @@ export const ParentView: React.FC<ParentViewProps> = ({
                     </button>
                   ))}
                 </div>
-                {canGrades && (childPublishedMeta || childReportCard.rows.length > 0) && (
+                {canGrades && !primaryEvals[child.id] && isGeneralTermPublished && (
                   <button
                     type="button"
                     onClick={() => setShowReportCard(true)}
@@ -1462,10 +1469,34 @@ export const ParentView: React.FC<ParentViewProps> = ({
                 : null;
               const pMeta = pEval ? PRIMARY_LEVEL_META[pEval.level] : null;
               const pDec = pOutcome ? DECISION_META[pOutcome.finalDecision] : null;
+              const isPrimaryTermPublished = Boolean(pEval?.publishedTerms[currentTerm]);
 
               return (
                 <div className="space-y-3">
-                  {pEval && pOutcome && pMeta && pDec && (
+                  {pEval && pOutcome && pMeta && pDec && !isPrimaryTermPublished && (
+                    <div className="rounded-2xl bg-amber-50/90 border border-amber-200 p-5 text-center space-y-2">
+                      <span className="w-11 h-11 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto">
+                        <Clock className="w-5.5 h-5.5" />
+                      </span>
+                      <p className="text-sm font-extrabold text-amber-900">
+                        {tr(
+                          lang,
+                          'قيد المراجعة من طرف الإدارة',
+                          'En cours de révision par la direction',
+                          'Under review by administration'
+                        )}
+                      </p>
+                      <p className="text-xs text-amber-800/90 max-w-md mx-auto">
+                        {tr(
+                          lang,
+                          `كشف نقاط ${TERM_META[currentTerm].ar} (${pMeta.labelAr}) لم يُنشر بعد من طرف الإدارة. سيظهر تلقائياً هنا مع إشعار فوري فور المصادقة عليه.`,
+                          `Le bulletin ${TERM_META[currentTerm].shortFr} (${pMeta.labelFr}) n’a pas encore été publié par la direction.`,
+                          `The ${TERM_META[currentTerm].en} report card (${pMeta.labelEn}) has not been published by the school admin yet.`
+                        )}
+                      </p>
+                    </div>
+                  )}
+                  {pEval && pOutcome && pMeta && pDec && isPrimaryTermPublished && (
                     <div className="rounded-2xl bg-gradient-to-br from-blue-50/90 to-teal-50/80 border border-[#1E3A8A]/20 p-4 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
@@ -1655,7 +1686,7 @@ export const ParentView: React.FC<ParentViewProps> = ({
               );
             })()}
 
-            {currentTerm === 't3' && childAnnualSummary.hasNumeric && (
+            {currentTerm === 't3' && !primaryEvals[child.id] && isGeneralTermPublished && childAnnualSummary.hasNumeric && (
               <div
                 className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
                   childAnnualSummary.promoted
@@ -1708,84 +1739,102 @@ export const ParentView: React.FC<ParentViewProps> = ({
               </p>
             ) : (
               <>
-                {/* Inline Published Term Report Card */}
-                {(childPublishedMeta || childReportCard.hasNumeric) && childReportCard.rows.length > 0 ? (
-                  <div className="rounded-2xl border border-slate-200 overflow-hidden bg-white">
-                    <div className="px-3.5 py-2.5 bg-[#1E3A8A]/[0.05] border-b border-slate-200 flex items-center justify-between gap-2 text-xs">
-                      <span className="font-extrabold text-[#1E3A8A]">
-                        {TERM_META[currentTerm][lang]} — 2026/2027
-                      </span>
-                      {childReportCard.hasNumeric ? (
-                        <span className="font-extrabold text-[#0F766E] tabular-nums">
-                          {lang === 'ar' ? 'المعدل: ' : 'Moy. : '}
-                          {childReportCard.average.toFixed(2)}/20
+                {/* Inline Published Term Report Card (ONLY shown if School Admin published it) */}
+                {!primaryEvals[child.id] && (
+                  isGeneralTermPublished && childReportCard.rows.length > 0 ? (
+                    <div className="rounded-2xl border border-slate-200 overflow-hidden bg-white">
+                      <div className="px-3.5 py-2.5 bg-[#1E3A8A]/[0.05] border-b border-slate-200 flex items-center justify-between gap-2 text-xs">
+                        <span className="font-extrabold text-[#1E3A8A]">
+                          {TERM_META[currentTerm][lang]} — 2026/2027
                         </span>
-                      ) : (
-                        <span className="font-bold text-[#0F766E]">
-                          {lang === 'ar' ? 'تقييم مهارات' : 'Qualitatif'}
-                        </span>
-                      )}
-                    </div>
-                    <div className="divide-y divide-slate-100">
-                      {childReportCard.rows.map(({ subject, entry, exemption }) => (
-                        <div
-                          key={subject.id}
-                          className={`px-3.5 py-2.5 flex items-start justify-between gap-2.5 text-xs ${
-                            exemption ? 'bg-amber-50/50' : ''
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <p className="font-bold text-slate-900">
-                              {lang === 'ar' ? subject.nameAr : subject.nameFr}
-                              <span className="ms-1.5 text-[10px] font-semibold text-slate-400 tabular-nums">
-                                ({lang === 'ar' ? `م ${subject.coefficient}` : `C.${subject.coefficient}`})
-                              </span>
-                            </p>
-                            <p className="text-[11px] text-slate-500 mt-0.5 truncate">
-                              {exemption
-                                ? lang === 'ar'
-                                  ? exemption.reasonAr
-                                  : exemption.reasonFr
-                                : (lang === 'ar' ? entry?.remarkAr : entry?.remarkFr) || '—'}
-                            </p>
-                          </div>
-                          <div className="shrink-0 text-end">
-                            {exemption ? (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-extrabold">
-                                <ShieldOff className="w-2.5 h-2.5" />
-                                <span>{lang === 'ar' ? 'مُعفى' : 'Dispensé'}</span>
-                              </span>
-                            ) : subject.evaluationMode === 'qualitative' ? (
-                              entry?.qualitative ? (
-                                <span
-                                  className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                    QUALITATIVE_META[entry.qualitative].badgeClass
-                                  }`}
-                                >
-                                  {QUALITATIVE_META[entry.qualitative][lang]}
+                        {childReportCard.hasNumeric ? (
+                          <span className="font-extrabold text-[#0F766E] tabular-nums">
+                            {lang === 'ar' ? 'المعدل: ' : 'Moy. : '}
+                            {childReportCard.average.toFixed(2)}/20
+                          </span>
+                        ) : (
+                          <span className="font-bold text-[#0F766E]">
+                            {lang === 'ar' ? 'تقييم مهارات' : 'Qualitatif'}
+                          </span>
+                        )}
+                      </div>
+                      <div className="divide-y divide-slate-100">
+                        {childReportCard.rows.map(({ subject, entry, exemption }) => (
+                          <div
+                            key={subject.id}
+                            className={`px-3.5 py-2.5 flex items-start justify-between gap-2.5 text-xs ${
+                              exemption ? 'bg-amber-50/50' : ''
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <p className="font-bold text-slate-900">
+                                {lang === 'ar' ? subject.nameAr : subject.nameFr}
+                                <span className="ms-1.5 text-[10px] font-semibold text-slate-400 tabular-nums">
+                                  ({lang === 'ar' ? `م ${subject.coefficient}` : `C.${subject.coefficient}`})
+                                </span>
+                              </p>
+                              <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                                {exemption
+                                  ? lang === 'ar'
+                                    ? exemption.reasonAr
+                                    : exemption.reasonFr
+                                  : (lang === 'ar' ? entry?.remarkAr : entry?.remarkFr) || '—'}
+                              </p>
+                            </div>
+                            <div className="shrink-0 text-end">
+                              {exemption ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-extrabold">
+                                  <ShieldOff className="w-2.5 h-2.5" />
+                                  <span>{lang === 'ar' ? 'مُعفى' : 'Dispensé'}</span>
+                                </span>
+                              ) : subject.evaluationMode === 'qualitative' ? (
+                                entry?.qualitative ? (
+                                  <span
+                                    className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                      QUALITATIVE_META[entry.qualitative].badgeClass
+                                    }`}
+                                  >
+                                    {QUALITATIVE_META[entry.qualitative][lang]}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-400">—</span>
+                                )
+                              ) : typeof entry?.score === 'number' ? (
+                                <span className="font-extrabold text-[#1E3A8A] tabular-nums">
+                                  {entry.score.toFixed(1)}/
+                                  {subject.evaluationMode === 'numeric10' ? 10 : 20}
                                 </span>
                               ) : (
                                 <span className="text-slate-400">—</span>
-                              )
-                            ) : typeof entry?.score === 'number' ? (
-                              <span className="font-extrabold text-[#1E3A8A] tabular-nums">
-                                {entry.score.toFixed(1)}/
-                                {subject.evaluationMode === 'numeric10' ? 10 : 20}
-                              </span>
-                            ) : (
-                              <span className="text-slate-400">—</span>
-                            )}
+                              )}
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                ) : (
-                  <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-3 text-xs text-slate-500">
-                    {lang === 'ar'
-                      ? 'لم يتم نشر كشف النقاط الفصلي لهذا الفوج بعد.'
-                      : "Le bulletin de ce trimestre n'a pas encore été publié."}
-                  </div>
+                  ) : (
+                    <div className="rounded-2xl bg-amber-50/90 border border-amber-200 p-5 text-center space-y-2">
+                      <span className="w-11 h-11 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto">
+                        <Clock className="w-5.5 h-5.5" />
+                      </span>
+                      <p className="text-sm font-extrabold text-amber-900">
+                        {tr(
+                          lang,
+                          'قيد المراجعة من طرف الإدارة',
+                          'En cours de révision par la direction',
+                          'Under review by administration'
+                        )}
+                      </p>
+                      <p className="text-xs text-amber-800/90 max-w-md mx-auto">
+                        {tr(
+                          lang,
+                          `كشف نقاط ${TERM_META[currentTerm].ar} لم يُنشر بعد من طرف الإدارة. سيتم عرضه تلقائياً هنا فور المصادقة عليه.`,
+                          `Le bulletin ${TERM_META[currentTerm].shortFr} n’a pas encore été publié par la direction.`,
+                          `The ${TERM_META[currentTerm].en} report card has not been published by the school admin yet.`
+                        )}
+                      </p>
+                    </div>
+                  )
                 )}
 
                 {/* Rich Homework Cards with Multi-Format Attachments */}
@@ -2165,6 +2214,7 @@ export const ParentView: React.FC<ParentViewProps> = ({
         onClose={() => setShowPrimaryReport(false)}
         student={child}
         school={childSchool}
+        classGroup={childClass}
         record={primaryEvals[child.id] ?? null}
         term={currentTerm}
         tamazightEnabled={tamazightEnabled}

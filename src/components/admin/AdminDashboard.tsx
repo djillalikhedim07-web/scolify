@@ -53,6 +53,7 @@ import type {
   ExpenseRecord,
   GradeEntry,
   GradeLockConfig,
+  GradeSubmissionMeta,
   GradeSubject,
   HomeworkItem,
   Language,
@@ -62,6 +63,7 @@ import type {
   PrimaryLevelCode,
   PrimaryStudentEval,
   PublishedClassMeta,
+  PublishedStudentReportMeta,
   RevenuePoint,
   School,
   StaffAttendanceStatus,
@@ -116,6 +118,7 @@ import { BrandAboutFooter } from './BrandAboutFooter';
 import { Avatar } from '../Avatar';
 import { BrandMark } from '../BrandMark';
 import { SchoolBadge } from '../SchoolBadge';
+import { getSchoolStageScope, getStageScopeMeta } from '../../data/educationLevels';
 import { SchoolSelector } from '../SchoolSelector';
 
 type PrimaryTab =
@@ -169,6 +172,8 @@ interface AdminDashboardProps {
   exemptions: SubjectExemption[];
   gradebook: Record<string, Record<string, GradeEntry>>;
   publishedClasses: Record<string, PublishedClassMeta>;
+  publishedStudentReports?: Record<TermKey, Record<string, PublishedStudentReportMeta>>;
+  submittedClasses?: Record<string, GradeSubmissionMeta>;
   lang: Language;
   onSaveStudent: (
     data: Omit<Student, 'id' | 'schoolId' | 'attendance' | 'checkInTime' | 'enrollmentDate'>,
@@ -226,6 +231,13 @@ interface AdminDashboardProps {
   onDeleteSubject: (subjectId: string) => void;
   onAddExemption: (studentId: string, subjectId: string, reasonAr: string, reasonFr: string) => void;
   onRemoveExemption: (exemptionId: string) => void;
+  onUpdateGradeEntry?: (
+    studentId: string,
+    subjectId: string,
+    patch: Partial<GradeEntry>
+  ) => void;
+  onToggleStudentReportPublish?: (studentId: string, term?: TermKey) => void;
+  onPublishClassGrades?: (classId: string, term?: TermKey) => void;
   studentLogs: Record<string, StudentDayLogEntry[]>;
   staffLogs: Record<string, StaffDayLogEntry[]>;
   archivedMonths: ArchivedMonthRecord[];
@@ -265,7 +277,11 @@ interface AdminDashboardProps {
     studentId: string,
     updater: (prev: PrimaryStudentEval) => PrimaryStudentEval
   ) => void;
-  onPublishPrimaryLevelResults?: (level: PrimaryLevelCode, term: TermKey) => void;
+  onTogglePrimaryStudentPublish?: (studentId: string, term: TermKey) => void;
+  onPublishPrimaryLevelResults?: (
+    levelOrClassId: PrimaryLevelCode | string,
+    term: TermKey
+  ) => void;
   onSaveRemedialResults?: (student: Student, scores: Record<string, number>) => void;
 }
 
@@ -296,6 +312,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   exemptions,
   gradebook,
   publishedClasses,
+  publishedStudentReports,
+  submittedClasses = {},
   lang,
   onSaveStudent,
   onDeleteStudent,
@@ -335,6 +353,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onDeleteSubject,
   onAddExemption,
   onRemoveExemption,
+  onUpdateGradeEntry,
+  onToggleStudentReportPublish,
+  onPublishClassGrades,
   studentLogs,
   staffLogs,
   archivedMonths,
@@ -362,6 +383,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   tamazightEnabled = false,
   onToggleTamazight,
   onUpdatePrimaryEval,
+  onTogglePrimaryStudentPublish,
   onPublishPrimaryLevelResults,
   onSaveRemedialResults,
 }) => {
@@ -448,6 +470,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       ).length,
     [transfers, activeSchool.id]
   );
+  const pendingGradeSubmissionsCount = useMemo(() => {
+    const classIds = new Set(classes.map((c) => c.id));
+    return Object.values(submittedClasses).filter((meta) => classIds.has(meta.classId)).length;
+  }, [submittedClasses, classes]);
   const operatingExpenses = useMemo(
     () =>
       expenses
@@ -501,6 +527,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       id: 'pedagogy',
       label: tr(lang, 'المتابعة البيداغوجية', 'Suivi pédagogique', 'Pedagogy & Grades'),
       icon: <BookOpen className="w-4.5 h-4.5 shrink-0" />,
+      badge: pendingGradeSubmissionsCount > 0 ? pendingGradeSubmissionsCount : undefined,
     },
     {
       id: 'staff',
@@ -570,13 +597,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         id: 'grades',
         label: tr(lang, 'كشوف النقاط', 'Bulletins & Notes', 'Report Cards'),
         icon: <FileSpreadsheet className="w-4 h-4 shrink-0" />,
+        badge: pendingGradeSubmissionsCount > 0 ? pendingGradeSubmissionsCount : undefined,
         feature: 'grades',
       },
-      {
-        id: 'primary-dz',
-        label: tr(lang, 'الابتدائي (1AP–5AP) والاستدراك', 'Primaire 1AP–5AP & Rattrapage', 'Primary 1AP–5AP'),
-        icon: <ClipboardList className="w-4 h-4 shrink-0" />,
-      },
+      ...(getSchoolStageScope(activeSchool) !== 'kindergarten_only'
+        ? [
+            {
+              id: 'primary-dz' as PedagogySubTab,
+              label: tr(lang, 'الابتدائي (1AP–5AP) والاستدراك', 'Primaire 1AP–5AP & Rattrapage', 'Primary 1AP–5AP'),
+              icon: <ClipboardList className="w-4 h-4 shrink-0" />,
+            },
+          ]
+        : []),
       {
         id: 'homework',
         label: tr(lang, 'الواجبات المنزلية', 'Devoirs', 'Homework'),
@@ -926,6 +958,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <p className="text-xs font-bold text-[#0D9488]">
                     {lang === 'ar' ? activeSchool.nameAr : activeSchool.nameFr}
                   </p>
+                  {(() => {
+                    const sm = getStageScopeMeta(getSchoolStageScope(activeSchool));
+                    return (
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-extrabold ${sm.badgeClass}`}
+                      >
+                        {lang === 'ar' ? sm.badgeAr : lang === 'en' ? sm.badgeEn : sm.badgeFr}
+                      </span>
+                    );
+                  })()}
                   <button
                     type="button"
                     onClick={() => navigateTo('finance', 'plan')}
@@ -1483,6 +1525,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           {activeTab === 'students' && studentsSubTab === 'classes' && (
             <div className="animate-slide-up">
               <ClassesPanel
+                school={activeSchool}
                 classes={classes}
                 students={students}
                 staff={staff}
@@ -1564,11 +1607,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <PrimaryEvaluationPanel
                 school={activeSchool}
                 students={students}
+                classes={activeClassesList}
+                mode="admin"
                 primaryEvals={primaryEvals}
+                submittedClasses={submittedClasses}
                 tamazightEnabled={tamazightEnabled}
                 onToggleTamazight={() => onToggleTamazight?.()}
                 lang={lang}
+                activeTerm={activeTerm}
+                onChangeTerm={onChangeTerm}
                 onUpdateEval={(studentId, updater) => onUpdatePrimaryEval?.(studentId, updater)}
+                onToggleStudentPublish={onTogglePrimaryStudentPublish}
                 onPublishLevelResults={(lvl, tm) => onPublishPrimaryLevelResults?.(lvl, tm)}
                 onSaveRemedialResults={(st, scores) => onSaveRemedialResults?.(st, scores)}
               />
@@ -1591,6 +1640,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   activeTerm={activeTerm}
                   onChangeTerm={onChangeTerm}
                   publishedClasses={publishedClasses}
+                  publishedStudentReports={publishedStudentReports}
+                  submittedClasses={submittedClasses}
+                  primaryEvals={primaryEvals}
+                  tamazightEnabled={tamazightEnabled}
+                  onToggleTamazight={() => onToggleTamazight?.()}
+                  onUpdatePrimaryEval={onUpdatePrimaryEval}
+                  onTogglePrimaryStudentPublish={onTogglePrimaryStudentPublish}
+                  onPublishPrimaryLevelResults={onPublishPrimaryLevelResults}
+                  onSaveRemedialResults={onSaveRemedialResults}
+                  onUpdateGradeEntry={onUpdateGradeEntry}
+                  onToggleStudentReportPublish={onToggleStudentReportPublish}
+                  onPublishClassGrades={onPublishClassGrades}
                   lang={lang}
                   viewMode={pedagogySubTab}
                   onAddHomework={onAddHomework}
@@ -1856,6 +1917,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         onClose={() => setModalOpen(false)}
         onSave={onSaveStudent}
         editingStudent={editingStudent}
+        school={activeSchool}
         classes={activeClassesList}
         lang={lang}
         transferHistory={

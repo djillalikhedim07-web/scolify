@@ -1,7 +1,10 @@
 import type {
+  ClassGroup,
+  CurriculumSubject,
   MasteryGrade,
   PrimaryAssessmentMode,
   PrimaryDecision,
+  PrimaryDomainDef,
   PrimaryLevelCode,
   PrimaryStudentEval,
   Student,
@@ -291,7 +294,7 @@ export const SUBJECTS_3AP: PrimarySubjectDef[] = [
     nameAr: 'اللغة العربية',
     nameFr: 'Langue Arabe',
     nameEn: 'Arabic Language',
-    arabicFieldT1: 'اللغة العربية (الكتابة والإملاء)',
+    arabicFieldT1: 'اللغة العربية (الإنتاج الكتابي)',
     arabicFieldT23: 'اللغة العربية (الإنتاج الكتابي)',
   },
   {
@@ -424,6 +427,247 @@ export function round2(val: number): number {
   return Math.round((val + Number.EPSILON) * 100) / 100;
 }
 
+/**
+ * Official Algerian Primary Continuous Assessment (CA) sub-domains:
+ * - Arabic: 3 domains
+ * - Mathematics: 4 domains
+ * - Languages (French, English, Tamazight): 3 domains
+ * - Core 5 (Islamic, Civic, History, Geography, Science): Exam-only (no domains)
+ * - Awakening (Art, Music, PE): Direct CA-only (no domains)
+ */
+export const PRIMARY_SUBJECT_DOMAINS: Record<string, PrimaryDomainDef[]> = {
+  arabic: [
+    {
+      id: 'oral',
+      nameAr: 'فهم المنطوق والتعبير الشفوي',
+      nameFr: 'Compréhension & Expression orale',
+      nameEn: 'Listening & Speaking',
+    },
+    {
+      id: 'reading',
+      nameAr: 'القراءة وفهم المكتوب',
+      nameFr: 'Lecture & Compréhension écrite',
+      nameEn: 'Reading Comprehension',
+    },
+    {
+      id: 'writing',
+      nameAr: 'الإنتاج الكتابي',
+      nameFr: 'Production écrite',
+      nameEn: 'Written Production',
+    },
+  ],
+  math: [
+    {
+      id: 'numbers',
+      nameAr: 'الأعداد والحساب',
+      nameFr: 'Nombres et Calcul',
+      nameEn: 'Numbers & Arithmetic',
+    },
+    {
+      id: 'geometry',
+      nameAr: 'الفضاء والهندسة',
+      nameFr: 'Espace et Géométrie',
+      nameEn: 'Space & Geometry',
+    },
+    {
+      id: 'measures',
+      nameAr: 'المقادير والقياس',
+      nameFr: 'Grandeurs et Mesures',
+      nameEn: 'Measures & Quantities',
+    },
+    {
+      id: 'data',
+      nameAr: 'تنظيم المعطيات',
+      nameFr: 'Organisation des données',
+      nameEn: 'Data Handling',
+    },
+  ],
+  french: [
+    {
+      id: 'oral',
+      nameAr: 'فهم المنطوق والتعبير الشفوي',
+      nameFr: 'Compréhension & Production orale',
+      nameEn: 'Oral Comprehension & Speaking',
+    },
+    {
+      id: 'reading',
+      nameAr: 'القراءة وفهم المكتوب',
+      nameFr: 'Lecture & Compréhension écrite',
+      nameEn: 'Reading Comprehension',
+    },
+    {
+      id: 'writing',
+      nameAr: 'الإنتاج الكتابي',
+      nameFr: 'Production écrite',
+      nameEn: 'Written Production',
+    },
+  ],
+  english: [
+    {
+      id: 'oral',
+      nameAr: 'الاستماع والتحدث',
+      nameFr: 'Écoute & Expression orale',
+      nameEn: 'Listening & Speaking',
+    },
+    {
+      id: 'reading',
+      nameAr: 'القراءة وفهم النص',
+      nameFr: 'Lecture & Compréhension',
+      nameEn: 'Reading Comprehension',
+    },
+    {
+      id: 'writing',
+      nameAr: 'الكتابة والتهجئة',
+      nameFr: 'Écriture & Orthographe',
+      nameEn: 'Writing & Spelling',
+    },
+  ],
+  tamazight: [
+    {
+      id: 'oral',
+      nameAr: 'التواصل الشفوي',
+      nameFr: 'Communication orale',
+      nameEn: 'Oral Communication',
+    },
+    {
+      id: 'reading',
+      nameAr: 'القراءة وفهم المكتوب',
+      nameFr: 'Lecture & Compréhension',
+      nameEn: 'Reading Comprehension',
+    },
+    {
+      id: 'writing',
+      nameAr: 'الإنتاج الكتابي',
+      nameFr: 'Production écrite',
+      nameEn: 'Written Production',
+    },
+  ],
+};
+
+export interface CurriculumLevelSubject extends PrimarySubjectDef {
+  displayNameAr: string;
+  isDescriptiveOnly: boolean;
+  assessmentMode: PrimaryAssessmentMode;
+  evaluationMode: 'numeric10' | 'qualitative';
+  coefficient: number;
+  order: number;
+  domains: PrimaryDomainDef[];
+}
+
+/**
+ * Returns level-specific Continuous Assessment sub-domains:
+ * - For 2AP Arabic, 3rd sub-domain is strictly "الكتابة والإملاء".
+ * - For 3AP, 4AP, and 5AP Arabic, 3rd sub-domain is strictly "الإنتاج الكتابي".
+ */
+export function getSubjectDomainsForLevel(
+  level: PrimaryLevelCode,
+  subjectId: string
+): PrimaryDomainDef[] {
+  const base = PRIMARY_SUBJECT_DOMAINS[subjectId] ?? [];
+  if (subjectId === 'arabic' && level === '2ap') {
+    return base.map((dom) =>
+      dom.id === 'writing'
+        ? {
+            id: 'writing',
+            nameAr: 'الكتابة والإملاء',
+            nameFr: 'Écriture & Dictée',
+            nameEn: 'Writing & Dictation',
+          }
+        : dom
+    );
+  }
+  return base;
+}
+
+/**
+ * Deterministic official Algerian curriculum mapper for 1AP–5AP.
+ * Returns exact subjects, assessment modes, and CA sub-domains for any level and term.
+ */
+export function getCurriculumForLevel(
+  level: PrimaryLevelCode,
+  term: TermKey,
+  hasTamazight: boolean
+): CurriculumLevelSubject[] {
+  const baseSubjects = getSubjectsForLevel(level, term, hasTamazight);
+  return baseSubjects.map((s, idx) => {
+    const domains =
+      s.assessmentMode === 'ca_and_exam'
+        ? getSubjectDomainsForLevel(level, s.id)
+        : [];
+    return {
+      ...s,
+      domains,
+      evaluationMode: s.isDescriptiveOnly ? 'qualitative' : 'numeric10',
+      coefficient: 1,
+      order: idx + 1,
+    };
+  });
+}
+
+export function detectPrimaryLevelFromClass(
+  cls?: Partial<
+    Pick<
+      ClassGroup,
+      | 'primaryLevel'
+      | 'educationLevelAr'
+      | 'educationLevelFr'
+      | 'ageRangeAr'
+      | 'ageRangeFr'
+      | 'nameAr'
+      | 'nameFr'
+    >
+  > | null
+): PrimaryLevelCode | null {
+  if (!cls) return null;
+  if (cls.primaryLevel && PRIMARY_LEVEL_LIST.includes(cls.primaryLevel)) {
+    return cls.primaryLevel;
+  }
+  const blob = [
+    cls.educationLevelAr,
+    cls.educationLevelFr,
+    cls.ageRangeAr,
+    cls.ageRangeFr,
+    cls.nameAr,
+    cls.nameFr,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  if (blob.includes('1ap') || blob.includes('أولى ابتدائي') || blob.includes('الأولى ابتدائي') || blob.includes('1ère année primaire')) return '1ap';
+  if (blob.includes('2ap') || blob.includes('ثانية ابتدائي') || blob.includes('الثانية ابتدائي') || blob.includes('2ème année primaire')) return '2ap';
+  if (blob.includes('3ap') || blob.includes('ثالثة ابتدائي') || blob.includes('الثالثة ابتدائي') || blob.includes('3ème année primaire')) return '3ap';
+  if (blob.includes('4ap') || blob.includes('رابعة ابتدائي') || blob.includes('الرابعة ابتدائي') || blob.includes('4ème année primaire')) return '4ap';
+  if (blob.includes('5ap') || blob.includes('خامسة ابتدائي') || blob.includes('الخامسة ابتدائي') || blob.includes('5ème année primaire')) return '5ap';
+  return null;
+}
+
+/**
+ * Automatically builds CurriculumSubject entries for a newly created/updated 1AP–5AP class.
+ */
+export function buildCurriculumSubjectsForClass(
+  cls: ClassGroup,
+  hasTamazightOverride?: boolean
+): CurriculumSubject[] {
+  const level = detectPrimaryLevelFromClass(cls);
+  if (!level) return [];
+  const includeTamazight = hasTamazightOverride ?? Boolean(cls.hasTamazight);
+  const mapped = getCurriculumForLevel(level, 't3', includeTamazight);
+  return mapped.map((subj) => ({
+    id: `subj-${cls.id}-${subj.id}`,
+    schoolId: cls.schoolId,
+    classId: cls.id,
+    subjectCode: subj.id,
+    nameAr: subj.nameAr,
+    nameFr: subj.nameFr,
+    coefficient: subj.coefficient,
+    evaluationMode: subj.evaluationMode,
+    assessmentMode: subj.assessmentMode,
+    caDomains: subj.domains.length > 0 ? subj.domains : undefined,
+    order: subj.order,
+  }));
+}
+
 export function getSubjectsForLevel(
   level: PrimaryLevelCode,
   term: TermKey,
@@ -522,10 +766,28 @@ export function getPrimarySubjectBreakdown(
   }
 
   // Languages & Mathematics: (Continuous Assessment + Term Exam) / 2
+  // When per-domain CA scores are recorded, CA score is the exact average of those sub-domains.
+  const domainDefs = PRIMARY_SUBJECT_DOMAINS[subjectId] ?? [];
+  const domainScores = record.caDomainScoresByTerm?.[term]?.[subjectId];
+  let caFromDomains: number | undefined;
+  if (domainDefs.length > 0 && domainScores) {
+    const validVals = domainDefs
+      .map((d) => domainScores[d.id])
+      .filter((v): v is number => typeof v === 'number' && !Number.isNaN(v))
+      .map(clamp10);
+    if (validVals.length > 0) {
+      caFromDomains = round2(validVals.reduce((a, b) => a + b, 0) / validVals.length);
+    }
+  }
+
   const caRaw = record.caScoresByTerm?.[term]?.[subjectId];
   const examRaw = record.examScoresByTerm?.[term]?.[subjectId];
   const caScore =
-    typeof caRaw === 'number' && !Number.isNaN(caRaw) ? clamp10(caRaw) : fallback;
+    caFromDomains !== undefined
+      ? caFromDomains
+      : typeof caRaw === 'number' && !Number.isNaN(caRaw)
+      ? clamp10(caRaw)
+      : fallback;
   const examScore =
     typeof examRaw === 'number' && !Number.isNaN(examRaw) ? clamp10(examRaw) : fallback;
 
@@ -720,6 +982,90 @@ export function computePrimaryAnnualOutcome(
   };
 }
 
+function seedDomainScoresFromCa(
+  subjectId: string,
+  caValue: number
+): Record<string, number> | undefined {
+  const defs = PRIMARY_SUBJECT_DOMAINS[subjectId];
+  if (!defs || defs.length === 0) return undefined;
+  const out: Record<string, number> = {};
+  defs.forEach((d, idx) => {
+    const offset = idx === 0 ? 0.25 : idx === 1 ? -0.25 : 0;
+    out[d.id] = clamp10(round2(caValue + offset));
+  });
+  // Adjust last domain so exact mean matches caValue when possible
+  if (defs.length >= 2) {
+    const sumRest = defs
+      .slice(0, defs.length - 1)
+      .reduce((acc, d) => acc + out[d.id], 0);
+    const needed = round2(caValue * defs.length - sumRest);
+    if (needed >= 0 && needed <= 10) {
+      out[defs[defs.length - 1].id] = needed;
+    }
+  }
+  return out;
+}
+
+export const SMART_1AP_REMARKS = {
+  excellent: 'نتائج ممتازة وتملك أقصى للموارد والكفاءات المستهدفة، واصل هذا التألق والاجتهاد.',
+  good: 'نتائج جيدة وتملك مقبول لمعظم الكفاءات المستهدفة، واصل العمل لتحقيق الأفضل.',
+  partial: 'تملك جزئي لبعض الموارد الأساسية، يحتاج إلى مزيد من التركيز والمرافقة لتثبيت مكتسباته.',
+  limited: 'تملك محدود للموارد والكفاءات، يتطلب دعماً بيداغوجياً مستمراً ومتابعة دقيقة بالتنسيق مع الأولياء.',
+} as const;
+
+const SMART_1AP_REMARK_VALUES = new Set<string>(Object.values(SMART_1AP_REMARKS));
+
+export function isSmart1APRemark(text?: string): boolean {
+  if (!text) return true;
+  return SMART_1AP_REMARK_VALUES.has(text.trim());
+}
+
+/**
+ * Deterministic smart general remark generator for 1AP based on mastery ratings (أ، ب، ج، د)
+ * across the 6 official subjects (arabic, math, islamic, art, music, pe).
+ */
+export function generateSmart1APRemark(
+  mastery: Record<string, MasteryGrade> | undefined,
+  exemptIds: string[] = []
+): string {
+  const coreIds = CORE_1AP_2AP_SUBJECTS.map((s) => s.id).filter(
+    (id) => !exemptIds.includes(id)
+  );
+  if (coreIds.length === 0) return SMART_1AP_REMARKS.good;
+
+  let countA = 0;
+  let countB = 0;
+  let countC = 0;
+  let countD = 0;
+
+  coreIds.forEach((id) => {
+    const val = mastery?.[id] ?? 'أ';
+    if (val === 'أ') countA += 1;
+    else if (val === 'ب') countB += 1;
+    else if (val === 'ج') countC += 1;
+    else if (val === 'د') countD += 1;
+  });
+
+  const total = coreIds.length;
+  // Majority د (limited mastery)
+  if (
+    countD >= Math.ceil(total / 2) ||
+    (countD > 0 && countD >= countA && countD >= countB && countD >= countC)
+  ) {
+    return SMART_1AP_REMARKS.limited;
+  }
+  // Presence of ج or non-majority د (partial mastery)
+  if (countC > 0 || countD > 0) {
+    return SMART_1AP_REMARKS.partial;
+  }
+  // Majority أ (4 or more out of 6) with no ج/د
+  if (countA / total >= 4 / 6) {
+    return SMART_1AP_REMARKS.excellent;
+  }
+  // Mix of أ and ب (mostly ب, no ج/د)
+  return SMART_1AP_REMARKS.good;
+}
+
 export function buildEmptyPrimaryEval(
   student: Student,
   level: PrimaryLevelCode
@@ -727,20 +1073,32 @@ export function buildEmptyPrimaryEval(
   const defaultMastery: Record<string, MasteryGrade> = {};
   const defaultScores: Record<string, number> = {};
   const defaultCa: Record<string, number> = {};
+  const defaultDomains: Record<string, Record<string, number>> = {};
   const defaultExam: Record<string, number> = {};
-  getSubjectsForLevel(level, 't3', false).forEach((s) => {
+  getCurriculumForLevel(level, 't3', true).forEach((s) => {
     defaultMastery[s.id] = 'أ';
     defaultScores[s.id] = level === '1ap' ? 0 : 7;
     if (level !== '1ap') {
-      const mode = getPrimarySubjectAssessmentMode(level, 't3', s.id);
-      if (mode === 'ca_and_exam' || mode === 'ca_only') {
+      if (s.assessmentMode === 'ca_and_exam' || s.assessmentMode === 'ca_only') {
         defaultCa[s.id] = 7;
       }
-      if (mode === 'ca_and_exam' || mode === 'exam_only') {
+      if (s.assessmentMode === 'ca_and_exam' && s.domains.length > 0) {
+        const seeded = seedDomainScoresFromCa(s.id, 7);
+        if (seeded) defaultDomains[s.id] = seeded;
+      }
+      if (s.assessmentMode === 'ca_and_exam' || s.assessmentMode === 'exam_only') {
         defaultExam[s.id] = 7;
       }
     }
   });
+
+  const cloneDomains = () => {
+    const out: Record<string, Record<string, number>> = {};
+    Object.entries(defaultDomains).forEach(([sid, map]) => {
+      out[sid] = { ...map };
+    });
+    return out;
+  };
 
   return {
     studentId: student.id,
@@ -761,6 +1119,11 @@ export function buildEmptyPrimaryEval(
       t2: { ...defaultCa },
       t3: { ...defaultCa },
     },
+    caDomainScoresByTerm: {
+      t1: cloneDomains(),
+      t2: cloneDomains(),
+      t3: cloneDomains(),
+    },
     examScoresByTerm: {
       t1: { ...defaultExam },
       t2: { ...defaultExam },
@@ -771,11 +1134,19 @@ export function buildEmptyPrimaryEval(
         ? 'بداية ممتازة في اكتشاف الحروف والمفردات الأساسية.'
         : undefined,
     absenceHoursByTerm: { t1: 0, t2: 0, t3: 0 },
-    generalRemarkByTerm: {
-      t1: 'تلميذ مجتهد ومواظب، يواصل التقدم.',
-      t2: 'مشاركة فعّالة ونتائج مشجعة.',
-      t3: 'نهاية سنة موفقة بإذن الله.',
-    },
+    generalRemarkByTerm:
+      level === '1ap'
+        ? {
+            t1: generateSmart1APRemark(defaultMastery),
+            t2: generateSmart1APRemark(defaultMastery),
+            t3: generateSmart1APRemark(defaultMastery),
+          }
+        : {
+            t1: 'تلميذ مجتهد ومواظب، يواصل التقدم.',
+            t2: 'مشاركة فعّالة ونتائج مشجعة.',
+            t3: 'نهاية سنة موفقة بإذن الله.',
+          },
+    generalRemarkManualByTerm: {},
     exemptSubjectIds: [],
     remedialScores: {},
     competency5ap:
@@ -789,73 +1160,161 @@ export function buildEmptyPrimaryEval(
             noteAr: 'أداء مميز في امتحان تقييم المكتسبات نهاية الطور الابتدائي.',
           }
         : undefined,
-    publishedTerms: { t1: true, t2: true, t3: false },
+    publishedTerms: { t1: false, t2: false, t3: false },
     publishedFinal: false,
   };
 }
 
 export function buildInitialPrimaryEvals(
-  students: Student[]
+  students: Student[],
+  classes?: ClassGroup[]
 ): Record<string, PrimaryStudentEval> {
   const map: Record<string, PrimaryStudentEval> = {};
-  const levelCycle: PrimaryLevelCode[] = ['1ap', '2ap', '3ap', '4ap', '5ap'];
+  const classById = new Map<string, ClassGroup>();
+  (classes ?? []).forEach((c) => classById.set(c.id, c));
+  const levelCounter: Record<PrimaryLevelCode, number> = {
+    '1ap': 0,
+    '2ap': 0,
+    '3ap': 0,
+    '4ap': 0,
+    '5ap': 0,
+  };
 
-  students.forEach((st, idx) => {
-    const level = levelCycle[idx % levelCycle.length];
+  students.forEach((st) => {
+    const cls = classById.get(st.classId);
+    const detected =
+      detectPrimaryLevelFromClass(cls) ??
+      detectPrimaryLevelFromClass({
+        educationLevelAr: st.educationLevelAr,
+        educationLevelFr: st.educationLevelFr,
+      });
+
+    // Only build primary evaluations for actual primary-level students when classes are provided
+    if (classes && !detected) return;
+    const level: PrimaryLevelCode = detected ?? '1ap';
+    const idxInLevel = levelCounter[level]++;
     const base = buildEmptyPrimaryEval(st, level);
+
+    // Slight realistic variance across classmates
+    const delta = idxInLevel === 0 ? 0 : idxInLevel === 1 ? -0.5 : 0.5;
+    const adj = (v: number) => clamp10(round2(v + delta));
 
     if (level === '1ap') {
       base.masteryByTerm = {
-        t1: { arabic: 'أ', math: 'أ', islamic: 'أ', art: 'ب', music: 'أ', pe: 'أ' },
-        t2: { arabic: 'أ', math: 'ب', islamic: 'أ', art: 'أ', music: 'أ', pe: 'أ' },
-        t3: { arabic: 'أ', math: 'أ', islamic: 'أ', art: 'أ', music: 'ب', pe: 'أ' },
+        t1:
+          idxInLevel === 0
+            ? { arabic: 'أ', math: 'أ', islamic: 'أ', art: 'ب', music: 'أ', pe: 'أ' }
+            : idxInLevel === 1
+            ? { arabic: 'أ', math: 'ب', islamic: 'ب', art: 'ب', music: 'ب', pe: 'أ' }
+            : { arabic: 'ب', math: 'ج', islamic: 'أ', art: 'ب', music: 'ب', pe: 'أ' },
+        t2:
+          idxInLevel === 0
+            ? { arabic: 'أ', math: 'أ', islamic: 'أ', art: 'أ', music: 'أ', pe: 'أ' }
+            : idxInLevel === 1
+            ? { arabic: 'أ', math: 'ب', islamic: 'أ', art: 'ب', music: 'ب', pe: 'أ' }
+            : { arabic: 'ب', math: 'ب', islamic: 'أ', art: 'ج', music: 'ب', pe: 'أ' },
+        t3:
+          idxInLevel === 0
+            ? { arabic: 'أ', math: 'أ', islamic: 'أ', art: 'أ', music: 'ب', pe: 'أ' }
+            : { arabic: 'أ', math: 'ب', islamic: 'أ', art: 'أ', music: 'ب', pe: 'أ' },
       };
-      base.absenceHoursByTerm = { t1: 4, t2: 2, t3: 0 };
+      base.absenceHoursByTerm = { t1: idxInLevel === 0 ? 4 : 2, t2: 2, t3: 0 };
       base.generalRemarkByTerm = {
-        t1: 'تلميذ(ة) نشيط(ة) ومتفاعل(ة) بإيجابية مع جميع الأنشطة الصفية.',
-        t2: 'تحسن ملحوظ في القراءة والعد والحساب الذهني.',
-        t3: 'تملّك ممتاز للمكتسبات الأساسية للطور الأول.',
+        t1: generateSmart1APRemark(base.masteryByTerm.t1),
+        t2: generateSmart1APRemark(base.masteryByTerm.t2),
+        t3: generateSmart1APRemark(base.masteryByTerm.t3),
       };
-      base.publishedTerms = { t1: true, t2: true, t3: true };
+      base.generalRemarkManualByTerm = {};
+      base.teacherSubmittedTerms = {
+        t1: { submittedAt: '2026-12-20T10:15:00.000Z', submittedByAr: cls?.teacherAr, submittedByFr: cls?.teacherFr },
+        t2: { submittedAt: '2026-12-26T14:30:00.000Z', submittedByAr: cls?.teacherAr, submittedByFr: cls?.teacherFr },
+      };
+      base.publishedTerms = { t1: true, t2: false, t3: false };
+      base.publishedMetaByTerm = {
+        t1: { publishedAt: '2026-12-22T09:00:00.000Z', publishedByAr: 'الإدارة', publishedByFr: 'Direction' },
+      };
     } else if (level === '2ap') {
       base.scoresByTerm = {
-        t1: { arabic: 7.5, math: 8.0, islamic: 8.5, art: 9.0, music: 8.5, pe: 9.0 },
-        t2: { arabic: 8.0, math: 8.25, islamic: 8.5, art: 9.0, music: 8.0, pe: 9.0 },
-        t3: { arabic: 8.5, math: 8.5, islamic: 9.0, art: 9.0, music: 8.5, pe: 9.5 },
+        t1: { arabic: adj(7.5), math: adj(8.0), islamic: adj(8.5), art: adj(9.0), music: adj(8.5), pe: adj(9.0) },
+        t2: { arabic: adj(8.0), math: adj(8.25), islamic: adj(8.5), art: adj(9.0), music: adj(8.0), pe: adj(9.0) },
+        t3: { arabic: adj(8.5), math: adj(8.5), islamic: adj(9.0), art: adj(9.0), music: adj(8.5), pe: adj(9.5) },
       };
-      base.publishedTerms = { t1: true, t2: true, t3: true };
-      base.publishedFinal = true;
+      base.teacherSubmittedTerms = {
+        t1: { submittedAt: '2026-12-20T10:20:00.000Z', submittedByAr: cls?.teacherAr, submittedByFr: cls?.teacherFr },
+        t2: idxInLevel === 0 ? { submittedAt: '2026-12-27T11:00:00.000Z', submittedByAr: cls?.teacherAr, submittedByFr: cls?.teacherFr } : undefined,
+      };
+      base.publishedTerms = { t1: true, t2: false, t3: false };
+      base.publishedMetaByTerm = {
+        t1: { publishedAt: '2026-12-22T09:05:00.000Z', publishedByAr: 'الإدارة', publishedByFr: 'Direction' },
+      };
+      base.publishedFinal = false;
     } else if (level === '3ap') {
-      // Seed realistic Remedial Exam candidate (Annual Average ~ 4.75 / 10)
-      base.scoresByTerm = {
-        t1: { arabic: 4.0, math: 3.5, islamic: 5.5, civic: 5.0, science: 4.0, art: 6.5, music: 6.0, pe: 6.5 },
-        t2: { arabic: 4.25, math: 3.75, islamic: 5.0, civic: 4.5, science: 4.0, art: 6.0, music: 5.5, pe: 6.0, english: 4.0 },
-        t3: { arabic: 4.5, math: 4.0, islamic: 5.5, civic: 5.0, science: 4.25, art: 6.0, music: 6.0, pe: 6.0, english: 4.25 },
-      };
+      // First 3AP student is a realistic Remedial Exam candidate (Annual Average ~ 4.75 / 10)
+      if (idxInLevel === 0) {
+        base.scoresByTerm = {
+          t1: { arabic: 4.0, math: 3.5, islamic: 5.5, civic: 5.0, science: 4.0, art: 6.5, music: 6.0, pe: 6.5 },
+          t2: { arabic: 4.25, math: 3.75, islamic: 5.0, civic: 4.5, science: 4.0, art: 6.0, music: 5.5, pe: 6.0, english: 4.0 },
+          t3: { arabic: 4.5, math: 4.0, islamic: 5.5, civic: 5.0, science: 4.25, art: 6.0, music: 6.0, pe: 6.0, english: 4.25 },
+        };
+      } else {
+        base.scoresByTerm = {
+          t1: { arabic: adj(7.0), math: adj(6.75), islamic: adj(8.0), civic: adj(7.5), science: adj(7.25), art: adj(8.5), music: adj(8.0), pe: adj(8.5) },
+          t2: { arabic: adj(7.25), math: adj(7.0), islamic: adj(8.0), civic: adj(7.75), science: adj(7.5), art: adj(8.5), music: adj(8.0), pe: adj(8.5), english: adj(7.5) },
+          t3: { arabic: adj(7.75), math: adj(7.5), islamic: adj(8.5), civic: adj(8.0), science: adj(7.75), art: adj(9.0), music: adj(8.5), pe: adj(9.0), english: adj(8.0) },
+        };
+      }
       base.englishT1Remark = 'مستحسن — يشارك بحماس في الترديد الشفهي للألفاظ (غير محتسبة رقمياً في ف1).';
-      base.publishedTerms = { t1: true, t2: true, t3: true };
-      base.publishedFinal = true;
+      base.teacherSubmittedTerms = {
+        t1: { submittedAt: '2026-12-21T09:40:00.000Z', submittedByAr: cls?.teacherAr, submittedByFr: cls?.teacherFr },
+        t2: { submittedAt: '2026-12-27T15:10:00.000Z', submittedByAr: cls?.teacherAr, submittedByFr: cls?.teacherFr },
+      };
+      // First student published in T1 for inspection, second left unpublished to showcase "قيد المراجعة من طرف الإدارة"
+      base.publishedTerms = { t1: idxInLevel === 0, t2: false, t3: false };
+      if (idxInLevel === 0) {
+        base.publishedMetaByTerm = {
+          t1: { publishedAt: '2026-12-23T10:00:00.000Z', publishedByAr: 'الإدارة', publishedByFr: 'Direction' },
+        };
+      }
+      base.publishedFinal = false;
     } else if (level === '4ap') {
       base.scoresByTerm = {
-        t1: { arabic: 7.0, math: 6.5, french: 6.0, islamic: 8.0, civic: 7.5, history: 6.5, geography: 7.0, science: 6.5, art: 8.5, music: 8.0, pe: 9.0, tamazight: 7.5 },
-        t2: { arabic: 7.25, math: 6.75, french: 6.5, islamic: 8.0, civic: 7.5, history: 7.0, geography: 7.0, science: 7.0, art: 8.5, music: 8.0, pe: 9.0, tamazight: 7.5 },
-        t3: { arabic: 7.5, math: 7.25, french: 7.0, islamic: 8.5, civic: 8.0, history: 7.5, geography: 7.5, science: 7.25, art: 9.0, music: 8.5, pe: 9.0, tamazight: 8.0 },
+        t1: { arabic: adj(7.0), math: adj(6.5), french: adj(6.0), islamic: adj(8.0), civic: adj(7.5), history: adj(6.5), geography: adj(7.0), science: adj(6.5), art: adj(8.5), music: adj(8.0), pe: adj(9.0), tamazight: adj(7.5) },
+        t2: { arabic: adj(7.25), math: adj(6.75), french: adj(6.5), islamic: adj(8.0), civic: adj(7.5), history: adj(7.0), geography: adj(7.0), science: adj(7.0), art: adj(8.5), music: adj(8.0), pe: adj(9.0), tamazight: adj(7.5) },
+        t3: { arabic: adj(7.5), math: adj(7.25), french: adj(7.0), islamic: adj(8.5), civic: adj(8.0), history: adj(7.5), geography: adj(7.5), science: adj(7.25), art: adj(9.0), music: adj(8.5), pe: adj(9.0), tamazight: adj(8.0) },
       };
-      base.publishedTerms = { t1: true, t2: true, t3: true };
-      base.publishedFinal = true;
+      base.teacherSubmittedTerms = {
+        t1: { submittedAt: '2026-12-21T11:30:00.000Z', submittedByAr: cls?.teacherAr, submittedByFr: cls?.teacherFr },
+      };
+      base.publishedTerms = { t1: true, t2: false, t3: false };
+      base.publishedMetaByTerm = {
+        t1: { publishedAt: '2026-12-23T14:00:00.000Z', publishedByAr: 'الإدارة', publishedByFr: 'Direction' },
+      };
+      base.publishedFinal = false;
     } else {
       // 5AP
       base.scoresByTerm = {
-        t1: { arabic: 7.5, math: 7.25, french: 7.0, islamic: 8.5, civic: 8.0, history: 7.5, geography: 7.5, science: 7.75, art: 9.0, music: 8.5, pe: 9.0, tamazight: 7.5 },
-        t2: { arabic: 7.75, math: 7.5, french: 7.25, islamic: 8.5, civic: 8.0, history: 7.75, geography: 8.0, science: 8.0, art: 9.0, music: 8.5, pe: 9.0, tamazight: 8.0 },
-        t3: { arabic: 8.25, math: 8.0, french: 7.75, islamic: 9.0, civic: 8.5, history: 8.0, geography: 8.25, science: 8.5, art: 9.5, music: 9.0, pe: 9.5, tamazight: 8.25 },
+        t1: { arabic: adj(7.5), math: adj(7.25), french: adj(7.0), islamic: adj(8.5), civic: adj(8.0), history: adj(7.5), geography: adj(7.5), science: adj(7.75), art: adj(9.0), music: adj(8.5), pe: adj(9.0), tamazight: adj(7.5) },
+        t2: { arabic: adj(7.75), math: adj(7.5), french: adj(7.25), islamic: adj(8.5), civic: adj(8.0), history: adj(7.75), geography: adj(8.0), science: adj(8.0), art: adj(9.0), music: adj(8.5), pe: adj(9.0), tamazight: adj(8.0) },
+        t3: { arabic: adj(8.25), math: adj(8.0), french: adj(7.75), islamic: adj(9.0), civic: adj(8.5), history: adj(8.0), geography: adj(8.25), science: adj(8.5), art: adj(9.5), music: adj(9.0), pe: adj(9.5), tamazight: adj(8.25) },
       };
-      base.publishedTerms = { t1: true, t2: true, t3: true };
-      base.publishedFinal = true;
+      base.teacherSubmittedTerms = {
+        t1: { submittedAt: '2026-12-21T12:00:00.000Z', submittedByAr: cls?.teacherAr, submittedByFr: cls?.teacherFr },
+        t2: { submittedAt: '2026-12-27T16:00:00.000Z', submittedByAr: cls?.teacherAr, submittedByFr: cls?.teacherFr },
+      };
+      base.publishedTerms = { t1: true, t2: false, t3: false };
+      base.publishedMetaByTerm = {
+        t1: { publishedAt: '2026-12-23T16:00:00.000Z', publishedByAr: 'الإدارة', publishedByFr: 'Direction' },
+      };
+      base.publishedFinal = false;
     }
 
     if (level !== '1ap') {
       const caMap: Record<TermKey, Record<string, number>> = { t1: {}, t2: {}, t3: {} };
+      const domainMap: Record<TermKey, Record<string, Record<string, number>>> = {
+        t1: {},
+        t2: {},
+        t3: {},
+      };
       const examMap: Record<TermKey, Record<string, number>> = { t1: {}, t2: {}, t3: {} };
       (['t1', 't2', 't3'] as TermKey[]).forEach((tKey) => {
         Object.entries(base.scoresByTerm[tKey]).forEach(([subjId, avg]) => {
@@ -869,11 +1328,14 @@ export function buildInitialPrimaryEvals(
             const exam = clamp10(round2(avg * 2 - ca));
             caMap[tKey][subjId] = ca;
             examMap[tKey][subjId] = exam;
+            const doms = seedDomainScoresFromCa(subjId, ca);
+            if (doms) domainMap[tKey][subjId] = doms;
             base.scoresByTerm[tKey][subjId] = round2((ca + exam) / 2);
           }
         });
       });
       base.caScoresByTerm = caMap;
+      base.caDomainScoresByTerm = domainMap;
       base.examScoresByTerm = examMap;
     }
 

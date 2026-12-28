@@ -1,6 +1,7 @@
 import React from 'react';
-import { Award, CheckCircle2, Clock, Printer, ShieldOff, X } from 'lucide-react';
+import { Award, CheckCircle2, Clock, Printer, ShieldOff, Users, X } from 'lucide-react';
 import type {
+  ClassGroup,
   Language,
   PrimaryStudentEval,
   School,
@@ -12,6 +13,7 @@ import {
   computePrimaryAnnualOutcome,
   computePrimaryTermResult,
   DECISION_META,
+  generateSmart1APRemark,
   getPrimarySubjectBreakdown,
   getSubjectsForLevel,
   MASTERY_META,
@@ -27,6 +29,7 @@ interface PrimaryReportCardModalProps {
   onClose: () => void;
   student: Student | null;
   school: School;
+  classGroup?: ClassGroup;
   record: PrimaryStudentEval | null;
   term: TermKey;
   tamazightEnabled: boolean;
@@ -38,6 +41,7 @@ export const PrimaryReportCardModal: React.FC<PrimaryReportCardModalProps> = ({
   onClose,
   student,
   school,
+  classGroup,
   record,
   term,
   tamazightEnabled,
@@ -50,9 +54,28 @@ export const PrimaryReportCardModal: React.FC<PrimaryReportCardModalProps> = ({
   const termResult = computePrimaryTermResult(record.level, term, record, tamazightEnabled);
   const outcome = computePrimaryAnnualOutcome(record.level, record, tamazightEnabled);
   const absenceHours = record.absenceHoursByTerm[term] ?? 0;
-  const generalRemark = record.generalRemarkByTerm[term] ?? '';
+  const generalRemark =
+    record.level === '1ap' && !record.generalRemarkManualByTerm?.[term]
+      ? record.generalRemarkByTerm[term] ||
+        generateSmart1APRemark(record.masteryByTerm[term], record.exemptSubjectIds)
+      : record.generalRemarkByTerm[term] ?? '';
   const decisionInfo = DECISION_META[outcome.finalDecision];
   const isTerm3 = term === 't3';
+
+  const hasForeignLangTeacher =
+    record.level === '3ap' || record.level === '4ap' || record.level === '5ap';
+  const arabicTeacherDisplay =
+    lang === 'ar'
+      ? classGroup?.arabicTeacherAr || classGroup?.teacherAr || '—'
+      : classGroup?.arabicTeacherFr || classGroup?.teacherFr || classGroup?.arabicTeacherAr || '—';
+  const peTeacherDisplay =
+    lang === 'ar'
+      ? classGroup?.peTeacherAr || '—'
+      : classGroup?.peTeacherFr || classGroup?.peTeacherAr || '—';
+  const foreignTeacherDisplay =
+    lang === 'ar'
+      ? classGroup?.foreignLangTeacherAr || '—'
+      : classGroup?.foreignLangTeacherFr || classGroup?.foreignLangTeacherAr || '—';
 
   return (
     <div
@@ -435,6 +458,72 @@ export const PrimaryReportCardModal: React.FC<PrimaryReportCardModalProps> = ({
               </div>
             </div>
           )}
+
+          {/* Assigned Teachers & Official A4 Signatures */}
+          <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-3">
+            <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-[#1E3A8A]">
+              <Users className="w-3.5 h-3.5" />
+              <span>
+                {tr(
+                  lang,
+                  'الفريق التربوي المكلّف بالقسم والتأشيرات',
+                  'Équipe pédagogique & Signatures',
+                  'Assigned Teachers & Signatures'
+                )}
+              </span>
+            </div>
+            <div
+              className={`grid grid-cols-1 gap-3 text-xs ${
+                hasForeignLangTeacher ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
+              }`}
+            >
+              <div className="rounded-xl bg-white border border-slate-200/80 p-3 space-y-1">
+                <p className="text-[10px] font-bold text-slate-500">
+                  {tr(lang, 'أستاذ(ة) اللغة العربية', 'Enseignant(e) Arabe', 'Arabic Teacher')}
+                </p>
+                <p className="font-extrabold text-slate-900">{arabicTeacherDisplay}</p>
+                <div className="pt-4 border-b border-dashed border-slate-300" />
+              </div>
+
+              <div className="rounded-xl bg-white border border-slate-200/80 p-3 space-y-1">
+                <p className="text-[10px] font-bold text-slate-500">
+                  {tr(
+                    lang,
+                    'أستاذ(ة) التربية البدنية والرياضية',
+                    'Enseignant(e) EPS (Sport)',
+                    'Physical Education Teacher'
+                  )}
+                </p>
+                <p className="font-extrabold text-slate-900">{peTeacherDisplay}</p>
+                <div className="pt-4 border-b border-dashed border-slate-300" />
+              </div>
+
+              {hasForeignLangTeacher && (
+                <div className="rounded-xl bg-white border border-slate-200/80 p-3 space-y-1">
+                  <p className="text-[10px] font-bold text-slate-500">
+                    {tr(
+                      lang,
+                      'أستاذ(ة) الفرنسية / الإنجليزية',
+                      'Enseignant(e) Français / Anglais',
+                      'French / English Teacher'
+                    )}
+                  </p>
+                  <p className="font-extrabold text-slate-900">{foreignTeacherDisplay}</p>
+                  <div className="pt-4 border-b border-dashed border-slate-300" />
+                </div>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-3 pt-1 text-[11px] font-bold text-slate-600">
+              <div className="text-start">
+                <span>{tr(lang, 'توقيع ولي الأمر:', 'Signature du parent :', 'Parent Signature:')}</span>
+                <span className="inline-block w-24 border-b border-slate-300 ms-2" />
+              </div>
+              <div className="text-end">
+                <span>{tr(lang, 'ختم وتأشيرة المدير(ة):', 'Cachet de la direction :', 'Principal Stamp:')}</span>
+                <span className="inline-block w-24 border-b border-slate-300 ms-2" />
+              </div>
+            </div>
+          </div>
 
           {/* Print / Close Actions */}
           <div className="flex items-center gap-2.5 pt-2 no-print">

@@ -20,6 +20,8 @@ export type NapQuality = 'calm' | 'restless';
 
 export type MoodType = 'happy' | 'energetic' | 'calm' | 'tired';
 
+export type EducationalStageScope = 'kindergarten_only' | 'primary_only' | 'both';
+
 export interface School {
   id: string;
   nameAr: string;
@@ -41,6 +43,7 @@ export interface School {
   status: SchoolStatus;
   renewalDate: string;
   accentColor: 'navy' | 'teal' | 'amber' | 'slate';
+  educationalStage?: EducationalStageScope;
   baselineOtherStudents: number;
   baselineOtherGroups: number;
   baselineOtherPresent: number;
@@ -131,6 +134,17 @@ export interface ClassGroup {
   archived?: boolean;
   educationLevelAr?: string;
   educationLevelFr?: string;
+  primaryLevel?: PrimaryLevelCode;
+  hasTamazight?: boolean;
+  arabicTeacherId?: string;
+  arabicTeacherAr?: string;
+  arabicTeacherFr?: string;
+  peTeacherId?: string;
+  peTeacherAr?: string;
+  peTeacherFr?: string;
+  foreignLangTeacherId?: string;
+  foreignLangTeacherAr?: string;
+  foreignLangTeacherFr?: string;
 }
 
 export interface StaffMember {
@@ -406,14 +420,24 @@ export type EvaluationMode = 'numeric10' | 'numeric20' | 'qualitative';
 
 export type QualitativeRating = 'excellent' | 'very_good' | 'developing';
 
+export interface PrimaryDomainDef {
+  id: string;
+  nameAr: string;
+  nameFr: string;
+  nameEn: string;
+}
+
 export interface CurriculumSubject {
   id: string;
   schoolId: string;
   classId: string;
+  subjectCode?: string;
   nameAr: string;
   nameFr: string;
   coefficient: number;
   evaluationMode: EvaluationMode;
+  assessmentMode?: PrimaryAssessmentMode;
+  caDomains?: PrimaryDomainDef[];
   order: number;
 }
 
@@ -469,6 +493,25 @@ export interface PublishedClassMeta {
   publishedAt: string;
   termLabelAr: string;
   termLabelFr: string;
+}
+
+export interface PublishedStudentReportMeta {
+  studentId: string;
+  classId: string;
+  term: TermKey;
+  publishedAt: string;
+  termLabelAr: string;
+  termLabelFr: string;
+  publishedByAr?: string;
+  publishedByFr?: string;
+}
+
+export interface GradeSubmissionMeta {
+  classId: string;
+  term: TermKey;
+  submittedAt: string;
+  submittedByAr: string;
+  submittedByFr: string;
 }
 
 export interface GradeSubject {
@@ -657,7 +700,7 @@ export interface TuitionPackage {
 export interface AdminNotification {
   id: string;
   schoolId: string;
-  type: 'epayment' | 'registration' | 'info' | 'academic_result';
+  type: 'epayment' | 'registration' | 'info' | 'academic_result' | 'grade_submission';
   titleAr: string;
   titleFr: string;
   titleEn: string;
@@ -703,13 +746,21 @@ export interface PrimaryStudentEval {
   masteryByTerm: Record<TermKey, Record<string, MasteryGrade>>;
   scoresByTerm: Record<TermKey, Record<string, number>>;
   caScoresByTerm?: Record<TermKey, Record<string, number>>;
+  caDomainScoresByTerm?: Record<TermKey, Record<string, Record<string, number>>>;
   examScoresByTerm?: Record<TermKey, Record<string, number>>;
   englishT1Remark?: string;
   absenceHoursByTerm: Record<TermKey, number>;
   generalRemarkByTerm: Record<TermKey, string>;
+  generalRemarkManualByTerm?: Partial<Record<TermKey, boolean>>;
   exemptSubjectIds: string[];
   remedialScores: Record<string, number>;
   competency5ap?: PrimaryCompetency5AP;
+  teacherSubmittedTerms?: Partial<
+    Record<TermKey, { submittedAt: string; submittedByAr?: string; submittedByFr?: string }>
+  >;
+  publishedMetaByTerm?: Partial<
+    Record<TermKey, { publishedAt: string; publishedByAr?: string; publishedByFr?: string }>
+  >;
   publishedTerms: Partial<Record<TermKey, boolean>>;
   publishedFinal?: boolean;
 }

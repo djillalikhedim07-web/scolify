@@ -1,3 +1,5 @@
+import type { EducationalStageScope, School } from '../types';
+
 export interface EducationLevelOption {
   id: string;
   category: 'kindergarten' | 'primary';
@@ -149,4 +151,95 @@ export function findLevelByLabel(label?: string): EducationLevelOption | undefin
       l.shortAr.toLowerCase() === q ||
       l.shortFr.toLowerCase() === q
   );
+}
+
+export interface StageScopeMeta {
+  id: EducationalStageScope;
+  titleAr: string;
+  titleFr: string;
+  titleEn: string;
+  badgeAr: string;
+  badgeFr: string;
+  badgeEn: string;
+  descAr: string;
+  descFr: string;
+  descEn: string;
+  badgeClass: string;
+  levelCount: number;
+}
+
+export const STAGE_SCOPE_OPTIONS: StageScopeMeta[] = [
+  {
+    id: 'kindergarten_only',
+    titleAr: 'رياض الأطفال وما قبل التمدرس فقط',
+    titleFr: 'Crèche & Préscolaire uniquement',
+    titleEn: 'Kindergarten & Preschool Only',
+    badgeAr: 'روضة وتحظيري',
+    badgeFr: 'Crèche / Présc.',
+    badgeEn: 'Kindergarten',
+    descAr: 'يفتح فقط 4 مستويات: الرضّع، القسم الصغير، المتوسط، والكبير/التحضيري.',
+    descFr: '4 niveaux : Crèche, Petite, Moyenne et Grande Section.',
+    descEn: 'Unlocks 4 levels: Nursery, PS, MS, and GS/Preschool.',
+    badgeClass: 'bg-teal-50 text-[#0F766E] border border-teal-200',
+    levelCount: 4,
+  },
+  {
+    id: 'primary_only',
+    titleAr: 'التعليم الابتدائي فقط (1AP – 5AP)',
+    titleFr: 'Cycle Primaire uniquement (1AP – 5AP)',
+    titleEn: 'Primary School Only (1AP – 5AP)',
+    badgeAr: 'ابتدائي',
+    badgeFr: 'Primaire',
+    badgeEn: 'Primary',
+    descAr: 'يفتح فقط 5 مستويات: من السنة الأولى ابتدائي (1AP) إلى الخامسة (5AP).',
+    descFr: '5 niveaux : de la 1ère à la 5ème Année Primaire.',
+    descEn: 'Unlocks 5 levels: Grade 1 (1AP) through Grade 5 (5AP).',
+    badgeClass: 'bg-blue-50 text-[#1E3A8A] border border-blue-200',
+    levelCount: 5,
+  },
+  {
+    id: 'both',
+    titleAr: 'رياض الأطفال + التعليم الابتدائي معاً',
+    titleFr: 'Crèche & Primaire combinés',
+    titleEn: 'Kindergarten & Primary Combined',
+    badgeAr: 'روضة + ابتدائي',
+    badgeFr: 'Crèche + Primaire',
+    badgeEn: 'KG + Primary',
+    descAr: 'يفتح جميع المستويات الـ 9 (الحضانة والتحضيري + الطور الابتدائي 1AP–5AP).',
+    descFr: 'Débloque les 9 niveaux complets (Crèche + 1AP–5AP).',
+    descEn: 'Unlocks all 9 levels combined (Nursery/GS + 1AP–5AP).',
+    badgeClass: 'bg-indigo-50 text-indigo-800 border border-indigo-200',
+    levelCount: 9,
+  },
+];
+
+export function getSchoolStageScope(
+  school?: Pick<School, 'educationalStage'> | null
+): EducationalStageScope {
+  return school?.educationalStage ?? 'both';
+}
+
+export function getStageScopeMeta(
+  scope?: EducationalStageScope
+): StageScopeMeta {
+  const target = scope ?? 'both';
+  return STAGE_SCOPE_OPTIONS.find((o) => o.id === target) ?? STAGE_SCOPE_OPTIONS[2];
+}
+
+export function getAllowedLevelsForStage(scope?: EducationalStageScope) {
+  const resolved = scope ?? 'both';
+  const allowKindergarten = resolved === 'kindergarten_only' || resolved === 'both';
+  const allowPrimary = resolved === 'primary_only' || resolved === 'both';
+  const kindergarten = allowKindergarten ? KINDERGARTEN_LEVELS : [];
+  const primary = allowPrimary ? PRIMARY_LEVELS : [];
+  const all = [...kindergarten, ...primary];
+  return {
+    scope: resolved,
+    allowKindergarten,
+    allowPrimary,
+    kindergarten,
+    primary,
+    all,
+    defaultLevel: all[0] ?? ALGERIAN_EDUCATION_LEVELS[0],
+  };
 }

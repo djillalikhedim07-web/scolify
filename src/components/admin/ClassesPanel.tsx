@@ -4,6 +4,7 @@ import {
   Archive,
   ArchiveRestore,
   ArrowLeftRight,
+  BookOpenCheck,
   DoorOpen,
   Edit3,
   Layers,
@@ -15,16 +16,21 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { ClassGroup, Language, StaffMember, Student } from '../../types';
+import type { ClassGroup, Language, School, StaffMember, Student } from '../../types';
 import { formatDZD } from '../../i18n';
 import { Avatar } from '../Avatar';
 import {
   ALGERIAN_EDUCATION_LEVELS,
-  KINDERGARTEN_LEVELS,
-  PRIMARY_LEVELS,
+  getAllowedLevelsForStage,
+  getSchoolStageScope,
 } from '../../data/educationLevels';
+import {
+  detectPrimaryLevelFromClass,
+  getCurriculumForLevel,
+} from '../../data/algerianPrimaryRules';
 
 interface ClassesPanelProps {
+  school?: School;
   classes: ClassGroup[];
   students: Student[];
   staff: StaffMember[];
@@ -41,6 +47,7 @@ const ACCENT_OPTIONS: ClassGroup['accentColor'][] = ['teal', 'navy', 'amber', 's
 const LEVEL_PRESETS = ALGERIAN_EDUCATION_LEVELS;
 
 export const ClassesPanel: React.FC<ClassesPanelProps> = ({
+  school,
   classes,
   students,
   staff,
@@ -52,6 +59,10 @@ export const ClassesPanel: React.FC<ClassesPanelProps> = ({
   onEditStudent,
   onOpenReceipt,
 }) => {
+  const allowedLevels = useMemo(
+    () => getAllowedLevelsForStage(getSchoolStageScope(school)),
+    [school]
+  );
   const [showArchived, setShowArchived] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [editingClass, setEditingClass] = useState<ClassGroup | null>(null);
@@ -71,7 +82,28 @@ export const ClassesPanel: React.FC<ClassesPanelProps> = ({
   const [capacity, setCapacity] = useState('20');
   const [monthlyFee, setMonthlyFee] = useState('12000');
   const [teacherAr, setTeacherAr] = useState('');
+  const [peTeacherAr, setPeTeacherAr] = useState('');
+  const [foreignLangTeacherAr, setForeignLangTeacherAr] = useState('');
   const [accentColor, setAccentColor] = useState<ClassGroup['accentColor']>('teal');
+  const [hasTamazight, setHasTamazight] = useState(false);
+
+  const selectedPrimaryLevel = useMemo(
+    () =>
+      detectPrimaryLevelFromClass({
+        educationLevelAr: ageRangeAr,
+        educationLevelFr: ageRangeFr,
+        ageRangeAr,
+        ageRangeFr,
+        nameAr,
+        nameFr,
+      }),
+    [ageRangeAr, ageRangeFr, nameAr, nameFr]
+  );
+
+  const provisionedPreview = useMemo(() => {
+    if (!selectedPrimaryLevel) return [];
+    return getCurriculumForLevel(selectedPrimaryLevel, 't3', hasTamazight);
+  }, [selectedPrimaryLevel, hasTamazight]);
 
   const activeClasses = useMemo(() => classes.filter((c) => !c.archived), [classes]);
   const archivedClasses = useMemo(() => classes.filter((c) => c.archived), [classes]);
@@ -115,16 +147,29 @@ export const ClassesPanel: React.FC<ClassesPanelProps> = ({
     setEditingClass(null);
     setNameAr('');
     setNameFr('');
-    setAgeRangeAr(LEVEL_PRESETS[1].ar);
-    setAgeRangeFr(LEVEL_PRESETS[1].fr);
+    const starterLevel = allowedLevels.defaultLevel;
+    setAgeRangeAr(starterLevel.ar);
+    setAgeRangeFr(starterLevel.fr);
     setRoom(`A-10${activeClasses.length + 1}`);
     setCapacity('20');
     setMonthlyFee('12000');
     const firstEdu = staff.find(
       (m) => m.roleKey === 'educator' || m.roleKey === 'teacher' || !m.roleKey
     );
+    const defaultPe = staff.find(
+      (m) => m.roleAr.includes('بدنية') || m.roleFr.toLowerCase().includes('eps')
+    );
+    const defaultLang = staff.find(
+      (m) =>
+        m.roleAr.includes('فرنسية') ||
+        m.roleAr.includes('إنجليزية') ||
+        m.roleFr.toLowerCase().includes('français')
+    );
     setTeacherAr(firstEdu ? firstEdu.fullNameAr : '');
+    setPeTeacherAr(defaultPe ? defaultPe.fullNameAr : '');
+    setForeignLangTeacherAr(defaultLang ? defaultLang.fullNameAr : '');
     setAccentColor('teal');
+    setHasTamazight(false);
     setFormOpen(true);
   };
 
@@ -132,13 +177,16 @@ export const ClassesPanel: React.FC<ClassesPanelProps> = ({
     setEditingClass(cls);
     setNameAr(cls.nameAr);
     setNameFr(cls.nameFr);
-    setAgeRangeAr(cls.ageRangeAr);
-    setAgeRangeFr(cls.ageRangeFr);
+    setAgeRangeAr(cls.educationLevelAr ?? cls.ageRangeAr);
+    setAgeRangeFr(cls.educationLevelFr ?? cls.ageRangeFr);
     setRoom(cls.room);
     setCapacity(String(cls.capacity));
     setMonthlyFee(String(cls.monthlyFee));
-    setTeacherAr(cls.teacherAr);
+    setTeacherAr(cls.arabicTeacherAr || cls.teacherAr);
+    setPeTeacherAr(cls.peTeacherAr || '');
+    setForeignLangTeacherAr(cls.foreignLangTeacherAr || '');
     setAccentColor(cls.accentColor);
+    setHasTamazight(Boolean(cls.hasTamazight));
     setFormOpen(true);
   };
 
@@ -146,14 +194,50 @@ export const ClassesPanel: React.FC<ClassesPanelProps> = ({
     e.preventDefault();
     if (!nameAr.trim() && !nameFr.trim()) return;
     const matchedTeacher = staff.find((m) => m.fullNameAr === teacherAr);
+    const matchedPeTeacher = staff.find((m) => m.fullNameAr === peTeacherAr);
+    const matchedForeignTeacher = staff.find((m) => m.fullNameAr === foreignLangTeacherAr);
+    const detectedLevel = detectPrimaryLevelFromClass({
+      educationLevelAr: ageRangeAr,
+      educationLevelFr: ageRangeFr,
+      ageRangeAr,
+      ageRangeFr,
+      nameAr,
+      nameFr,
+    });
+    const isForeignLevel =
+      detectedLevel === '3ap' || detectedLevel === '4ap' || detectedLevel === '5ap';
     onSaveClass(
       {
         nameAr: nameAr.trim() || nameFr.trim(),
         nameFr: nameFr.trim() || nameAr.trim(),
         ageRangeAr: ageRangeAr.trim() || '3 - 5 سنوات',
         ageRangeFr: ageRangeFr.trim() || '3 - 5 ans',
+        educationLevelAr: ageRangeAr.trim() || undefined,
+        educationLevelFr: ageRangeFr.trim() || undefined,
+        primaryLevel: detectedLevel ?? undefined,
+        hasTamazight:
+          detectedLevel === '4ap' || detectedLevel === '5ap'
+            ? hasTamazight
+            : undefined,
         teacherAr: teacherAr.trim() || (lang === 'ar' ? 'غير مسند' : 'Non assigné'),
         teacherFr: matchedTeacher?.fullNameFr ?? (teacherAr.trim() || 'Non assigné'),
+        arabicTeacherId: detectedLevel ? matchedTeacher?.id : undefined,
+        arabicTeacherAr: detectedLevel ? (teacherAr.trim() || undefined) : undefined,
+        arabicTeacherFr: detectedLevel
+          ? (matchedTeacher?.fullNameFr ?? (teacherAr.trim() || undefined))
+          : undefined,
+        peTeacherId: detectedLevel ? matchedPeTeacher?.id : undefined,
+        peTeacherAr: detectedLevel ? (peTeacherAr.trim() || undefined) : undefined,
+        peTeacherFr: detectedLevel
+          ? (matchedPeTeacher?.fullNameFr ?? (peTeacherAr.trim() || undefined))
+          : undefined,
+        foreignLangTeacherId: isForeignLevel ? matchedForeignTeacher?.id : undefined,
+        foreignLangTeacherAr: isForeignLevel
+          ? (foreignLangTeacherAr.trim() || undefined)
+          : undefined,
+        foreignLangTeacherFr: isForeignLevel
+          ? (matchedForeignTeacher?.fullNameFr ?? (foreignLangTeacherAr.trim() || undefined))
+          : undefined,
         room: room.trim() || 'A-01',
         capacity: Math.max(1, Math.min(60, Number(capacity) || 20)),
         monthlyFee: Math.max(1000, Number(monthlyFee) || 12000),
@@ -335,9 +419,16 @@ export const ClassesPanel: React.FC<ClassesPanelProps> = ({
                 <div className="p-5 space-y-4 flex-1">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <h3 className="text-base font-extrabold text-slate-900 group-hover:text-[#1E3A8A] transition-colors truncate">
-                        {lang === 'ar' ? cls.nameAr : cls.nameFr}
-                      </h3>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h3 className="text-base font-extrabold text-slate-900 group-hover:text-[#1E3A8A] transition-colors truncate">
+                          {lang === 'ar' ? cls.nameAr : cls.nameFr}
+                        </h3>
+                        {detectPrimaryLevelFromClass(cls) && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-[#1E3A8A]/10 text-[#1E3A8A] text-[10px] font-extrabold uppercase shrink-0">
+                            {detectPrimaryLevelFromClass(cls)}
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs text-slate-500 mt-0.5 truncate">
                         {lang === 'ar' ? cls.ageRangeAr : cls.ageRangeFr}
                       </p>
@@ -402,9 +493,23 @@ export const ClassesPanel: React.FC<ClassesPanelProps> = ({
                             .map((m) => (lang === 'ar' ? m.fullNameAr : m.fullNameFr))
                             .join('، ')
                         : lang === 'ar'
-                        ? cls.teacherAr
-                        : cls.teacherFr}
+                        ? cls.arabicTeacherAr || cls.teacherAr
+                        : cls.arabicTeacherFr || cls.teacherFr}
                     </p>
+                    {detectPrimaryLevelFromClass(cls) && (cls.peTeacherAr || cls.foreignLangTeacherAr) && (
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {cls.peTeacherAr && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200/80 text-[10px] font-semibold text-amber-800">
+                            {lang === 'ar' ? `رياضة: ${cls.peTeacherAr}` : `EPS : ${cls.peTeacherFr || cls.peTeacherAr}`}
+                          </span>
+                        )}
+                        {cls.foreignLangTeacherAr && (
+                          <span className="px-1.5 py-0.5 rounded bg-blue-50 border border-blue-200/80 text-[10px] font-semibold text-[#1E3A8A]">
+                            {lang === 'ar' ? `لغات: ${cls.foreignLangTeacherAr}` : `Lang : ${cls.foreignLangTeacherFr || cls.foreignLangTeacherAr}`}
+                          </span>
+                        )}
+                      </div>
+                    )}
                     {hasLeaveAlert && (
                       <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold">
                         <AlertTriangle className="w-3 h-3 shrink-0" />
@@ -484,7 +589,7 @@ export const ClassesPanel: React.FC<ClassesPanelProps> = ({
           <div
             role="dialog"
             aria-modal="true"
-            className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl bg-white shadow-2xl overflow-hidden animate-slide-up"
+            className="w-full sm:max-w-lg max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-white shadow-2xl animate-slide-up"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100">
@@ -547,20 +652,24 @@ export const ClassesPanel: React.FC<ClassesPanelProps> = ({
                     }}
                     className={inputClass}
                   >
-                    <optgroup label={lang === 'ar' ? 'رياض الأطفال والتحضيري' : 'Crèche & Préscolaire'}>
-                      {KINDERGARTEN_LEVELS.map((p) => (
-                        <option key={p.id} value={p.ar}>
-                          {lang === 'ar' ? p.ar : p.fr}
-                        </option>
-                      ))}
-                    </optgroup>
-                    <optgroup label={lang === 'ar' ? 'الطور الابتدائي (اختياري للمدارس الخاصة)' : 'Cycle Primaire (écoles privées)'}>
-                      {PRIMARY_LEVELS.map((p) => (
-                        <option key={p.id} value={p.ar}>
-                          {lang === 'ar' ? p.ar : p.fr}
-                        </option>
-                      ))}
-                    </optgroup>
+                    {allowedLevels.allowKindergarten && (
+                      <optgroup label={lang === 'ar' ? 'رياض الأطفال والتحضيري' : 'Crèche & Préscolaire'}>
+                        {allowedLevels.kindergarten.map((p) => (
+                          <option key={p.id} value={p.ar}>
+                            {lang === 'ar' ? p.ar : p.fr}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {allowedLevels.allowPrimary && (
+                      <optgroup label={lang === 'ar' ? 'الطور الابتدائي (1AP–5AP)' : 'Cycle Primaire (1AP–5AP)'}>
+                        {allowedLevels.primary.map((p) => (
+                          <option key={p.id} value={p.ar}>
+                            {lang === 'ar' ? p.ar : p.fr}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
                   </select>
                 </label>
 
@@ -607,21 +716,123 @@ export const ClassesPanel: React.FC<ClassesPanelProps> = ({
 
                 <label className="space-y-1">
                   <span className="text-xs font-semibold text-slate-700">
-                    {lang === 'ar' ? 'المربية / الأستاذ المسؤول' : 'Éducateur principal'}
+                    {selectedPrimaryLevel
+                      ? lang === 'ar'
+                        ? 'أستاذ(ة) اللغة العربية (المسؤول)'
+                        : 'Enseignant(e) Arabe (principal)'
+                      : lang === 'ar'
+                      ? 'المربية / الأستاذ المسؤول'
+                      : 'Éducateur principal'}
                   </span>
-                  <input
-                    list="educators-list"
+                  <select
                     value={teacherAr}
                     onChange={(e) => setTeacherAr(e.target.value)}
-                    placeholder="أ. سارة بن خالدي"
                     className={inputClass}
-                  />
-                  <datalist id="educators-list">
+                  >
+                    <option value="">
+                      {lang === 'ar' ? '— اختر الأستاذ(ة) —' : '— Choisir un enseignant —'}
+                    </option>
                     {staff.map((m) => (
-                      <option key={m.id} value={m.fullNameAr} />
+                      <option key={m.id} value={m.fullNameAr}>
+                        {lang === 'ar' ? m.fullNameAr : m.fullNameFr}
+                      </option>
                     ))}
-                  </datalist>
+                  </select>
                 </label>
+
+                {selectedPrimaryLevel && (
+                  <>
+                    <label className="space-y-1">
+                      <span className="text-xs font-semibold text-slate-700">
+                        {lang === 'ar'
+                          ? 'أستاذ(ة) التربية البدنية والرياضية'
+                          : 'Enseignant(e) EPS (Sport)'}
+                      </span>
+                      <select
+                        value={peTeacherAr}
+                        onChange={(e) => setPeTeacherAr(e.target.value)}
+                        className={inputClass}
+                      >
+                        <option value="">
+                          {lang === 'ar' ? '— غير محدد —' : '— Non assigné —'}
+                        </option>
+                        {staff.map((m) => (
+                          <option key={m.id} value={m.fullNameAr}>
+                            {lang === 'ar' ? m.fullNameAr : m.fullNameFr}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    {(selectedPrimaryLevel === '3ap' ||
+                      selectedPrimaryLevel === '4ap' ||
+                      selectedPrimaryLevel === '5ap') && (
+                      <label className="space-y-1 sm:col-span-2">
+                        <span className="text-xs font-semibold text-slate-700">
+                          {lang === 'ar'
+                            ? 'أستاذ(ة) اللغات الأجنبية (الفرنسية / الإنجليزية)'
+                            : 'Enseignant(e) Langues étrangères (Français / Anglais)'}
+                        </span>
+                        <select
+                          value={foreignLangTeacherAr}
+                          onChange={(e) => setForeignLangTeacherAr(e.target.value)}
+                          className={inputClass}
+                        >
+                          <option value="">
+                            {lang === 'ar' ? '— غير محدد —' : '— Non assigné —'}
+                          </option>
+                          {staff.map((m) => (
+                            <option key={m.id} value={m.fullNameAr}>
+                              {lang === 'ar' ? m.fullNameAr : m.fullNameFr}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                  </>
+                )}
+
+                {selectedPrimaryLevel && (
+                  <div className="sm:col-span-2 rounded-2xl bg-teal-50/80 border border-teal-200 p-3.5 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2 text-[#0F766E]">
+                        <BookOpenCheck className="w-4 h-4 shrink-0" />
+                        <p className="text-xs font-extrabold">
+                          {lang === 'ar'
+                            ? `تهيئة آلية للمنهاج الرسمي (${selectedPrimaryLevel.toUpperCase()}) — ${provisionedPreview.length} مواد`
+                            : `Programme officiel auto-configuré (${selectedPrimaryLevel.toUpperCase()}) — ${provisionedPreview.length} matières`}
+                        </p>
+                      </div>
+                      {(selectedPrimaryLevel === '4ap' || selectedPrimaryLevel === '5ap') && (
+                        <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700 cursor-pointer shrink-0">
+                          <input
+                            type="checkbox"
+                            checked={hasTamazight}
+                            onChange={(e) => setHasTamazight(e.target.checked)}
+                            className="rounded border-slate-300 text-[#0D9488] focus:ring-[#0D9488]"
+                          />
+                          <span>{lang === 'ar' ? 'إدراج الأمازيغية' : 'Tamazight'}</span>
+                        </label>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-relaxed">
+                      {lang === 'ar'
+                        ? 'تُربط المواد والميادين تلقائياً فور إنشاء القسم: العربية (3 ميادين)، الرياضيات (4 ميادين)، اللغات (3 ميادين)، الإيقاظ (تقويم فقط)، المواد المعرفية الـ5 (اختبار فقط).'
+                        : 'Matières & domaines rattachés automatiquement : Arabe (3), Maths (4), Langues (3), Éveil (CC seul), 5 matières fondamentales (Examen seul).'}
+                    </p>
+                    <div className="flex flex-wrap gap-1">
+                      {provisionedPreview.map((subj) => (
+                        <span
+                          key={subj.id}
+                          className="px-2 py-0.5 rounded-md bg-white border border-teal-200/80 text-[10px] font-bold text-slate-700"
+                        >
+                          {lang === 'ar' ? subj.displayNameAr : subj.nameFr}
+                          {subj.domains.length > 0 ? ` (${subj.domains.length})` : ''}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="space-y-1.5">

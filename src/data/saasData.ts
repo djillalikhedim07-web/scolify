@@ -12,12 +12,19 @@ import type {
   PortfolioItem,
   PreRegistrationRequest,
   PublishedClassMeta,
+  PublishedStudentReportMeta,
   StudentTransportAssignment,
   SubjectExemption,
   TermKey,
   TransferRecord,
 } from '../types';
-import { ACTIVITY_PHOTO_PRESETS, TODAY_ISO } from './initialData';
+import {
+  ACTIVITY_PHOTO_PRESETS,
+  INITIAL_CLASSES,
+  INITIAL_STUDENTS,
+  TODAY_ISO,
+} from './initialData';
+import { buildCurriculumSubjectsForClass, detectPrimaryLevelFromClass } from './algerianPrimaryRules';
 
 export const INITIAL_BUS_ROUTES: BusRoute[] = [
   {
@@ -511,6 +518,11 @@ export const INITIAL_CURRICULUM_SUBJECTS: CurriculumSubject[] = [
   { id: 'subj-nj-fr', schoolId: 'sch-najah', classId: 'najah-1', nameAr: 'اللغة الفرنسية', nameFr: 'Langue Française', coefficient: 3, evaluationMode: 'numeric20', order: 2 },
   { id: 'subj-nj-ma', schoolId: 'sch-najah', classId: 'najah-1', nameAr: 'الرياضيات', nameFr: 'Mathématiques', coefficient: 3, evaluationMode: 'numeric20', order: 3 },
   { id: 'subj-nj-pe', schoolId: 'sch-najah', classId: 'najah-1', nameAr: 'التربية البدنية', nameFr: 'Éducation Physique', coefficient: 1, evaluationMode: 'numeric10', order: 4 },
+
+  // Auto-provisioned official Algerian primary curriculum (1AP–5AP) with CA sub-domains
+  ...INITIAL_CLASSES.filter((cls) => detectPrimaryLevelFromClass(cls) !== null).flatMap(
+    (cls) => buildCurriculumSubjectsForClass(cls)
+  ),
 ];
 
 export const INITIAL_EXEMPTIONS: SubjectExemption[] = [
@@ -590,6 +602,28 @@ export const INITIAL_PUBLISHED_CLASSES: Record<string, PublishedClassMeta> = {
     termLabelFr: 'Trimestre 1 (2026/2027)',
   },
 };
+
+export function buildInitialPublishedStudentReports(): Record<
+  TermKey,
+  Record<string, PublishedStudentReportMeta>
+> {
+  const t1: Record<string, PublishedStudentReportMeta> = {};
+  INITIAL_STUDENTS.forEach((st) => {
+    const clsMeta = INITIAL_PUBLISHED_CLASSES[st.classId];
+    if (!clsMeta) return;
+    t1[st.id] = {
+      studentId: st.id,
+      classId: st.classId,
+      term: 't1',
+      publishedAt: clsMeta.publishedAt,
+      termLabelAr: clsMeta.termLabelAr,
+      termLabelFr: clsMeta.termLabelFr,
+      publishedByAr: 'الإدارة',
+      publishedByFr: 'Direction',
+    };
+  });
+  return { t1, t2: {}, t3: {} };
+}
 
 export const INITIAL_GRADES: Record<string, GradeSubject[]> = {
   'st-1': [

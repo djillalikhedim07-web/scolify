@@ -21,8 +21,8 @@ import { BrandMark } from './BrandMark';
 import { SchoolBadge } from './SchoolBadge';
 import {
   ALGERIAN_EDUCATION_LEVELS,
-  KINDERGARTEN_LEVELS,
-  PRIMARY_LEVELS,
+  getAllowedLevelsForStage,
+  getSchoolStageScope,
 } from '../data/educationLevels';
 import { EPaymentGatewayModal, type EPaymentResult } from './EPaymentGatewayModal';
 
@@ -56,19 +56,30 @@ export const PublicRegistrationModal: React.FC<PublicRegistrationModalProps> = (
     [tuitionPackages, school.id]
   );
 
+  const allowedLevels = useMemo(
+    () => getAllowedLevelsForStage(getSchoolStageScope(school)),
+    [school]
+  );
+
   const [childNameAr, setChildNameAr] = useState('');
   const [childNameFr, setChildNameFr] = useState('');
-  const [ageYears, setAgeYears] = useState('4');
+  const [ageYears, setAgeYears] = useState(String(allowedLevels.defaultLevel.defaultAge));
   const [preferredGroupId, setPreferredGroupId] = useState(classes[0]?.id ?? '');
   const [parentNameAr, setParentNameAr] = useState(defaultParentName);
   const [parentPhone, setParentPhone] = useState(defaultParentPhone);
   const [allergiesAr, setAllergiesAr] = useState('');
   const [noteAr, setNoteAr] = useState('');
-  const [educationLevelAr, setEducationLevelAr] = useState(KINDERGARTEN_LEVELS[2].ar);
+  const [educationLevelAr, setEducationLevelAr] = useState(allowedLevels.defaultLevel.ar);
   const [selectedPkgId, setSelectedPkgId] = useState<string>('');
   const [submitted, setSubmitted] = useState(false);
   const [paidResult, setPaidResult] = useState<EPaymentResult | null>(null);
   const [showGateway, setShowGateway] = useState(false);
+
+  const effectiveEducationLevelAr = allowedLevels.all.some(
+    (l) => l.ar === educationLevelAr
+  )
+    ? educationLevelAr
+    : allowedLevels.defaultLevel.ar;
 
   if (!open) return null;
 
@@ -87,10 +98,10 @@ export const PublicRegistrationModal: React.FC<PublicRegistrationModalProps> = (
     parentPhone: parentPhone.trim() || '+213 550 00 00 00',
     allergiesAr: allergiesAr.trim() || undefined,
     noteAr: noteAr.trim() || undefined,
-    educationLevelAr,
+    educationLevelAr: effectiveEducationLevelAr,
     educationLevelFr:
-      ALGERIAN_EDUCATION_LEVELS.find((l) => l.ar === educationLevelAr)?.fr ??
-      educationLevelAr,
+      ALGERIAN_EDUCATION_LEVELS.find((l) => l.ar === effectiveEducationLevelAr)?.fr ??
+      effectiveEducationLevelAr,
     tuitionPackageId: selectedPkg?.id,
     quotedMonthlyFee: quotedAmount,
     paidOnline: Boolean(payment),
@@ -281,7 +292,7 @@ export const PublicRegistrationModal: React.FC<PublicRegistrationModalProps> = (
                     )}
                   </span>
                   <select
-                    value={educationLevelAr}
+                    value={effectiveEducationLevelAr}
                     onChange={(e) => {
                       setEducationLevelAr(e.target.value);
                       const lvl = ALGERIAN_EDUCATION_LEVELS.find(
@@ -291,29 +302,33 @@ export const PublicRegistrationModal: React.FC<PublicRegistrationModalProps> = (
                     }}
                     className={inputClass}
                   >
-                    <optgroup
-                      label={tr(
-                        lang,
-                        'رياض الأطفال والتحضيري',
-                        'Crèche & Préscolaire',
-                        'Kindergarten & Preschool'
-                      )}
-                    >
-                      {KINDERGARTEN_LEVELS.map((l) => (
-                        <option key={l.id} value={l.ar}>
-                          {lang === 'ar' ? l.ar : l.fr}
-                        </option>
-                      ))}
-                    </optgroup>
-                    <optgroup
-                      label={tr(lang, 'الطور الابتدائي', 'Cycle Primaire', 'Primary School')}
-                    >
-                      {PRIMARY_LEVELS.map((l) => (
-                        <option key={l.id} value={l.ar}>
-                          {lang === 'ar' ? l.ar : l.fr}
-                        </option>
-                      ))}
-                    </optgroup>
+                    {allowedLevels.allowKindergarten && (
+                      <optgroup
+                        label={tr(
+                          lang,
+                          'رياض الأطفال والتحضيري',
+                          'Crèche & Préscolaire',
+                          'Kindergarten & Preschool'
+                        )}
+                      >
+                        {allowedLevels.kindergarten.map((l) => (
+                          <option key={l.id} value={l.ar}>
+                            {lang === 'ar' ? l.ar : l.fr}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {allowedLevels.allowPrimary && (
+                      <optgroup
+                        label={tr(lang, 'الطور الابتدائي', 'Cycle Primaire', 'Primary School')}
+                      >
+                        {allowedLevels.primary.map((l) => (
+                          <option key={l.id} value={l.ar}>
+                            {lang === 'ar' ? l.ar : l.fr}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
                   </select>
                 </label>
                 <label className="space-y-1">

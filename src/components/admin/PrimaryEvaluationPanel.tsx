@@ -3,13 +3,22 @@ import {
   AlertTriangle,
   Award,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardCheck,
+  Clock,
+  Download,
+  EyeOff,
+  FileSpreadsheet,
   Printer,
   Send,
   ShieldOff,
+  Upload,
   X,
 } from 'lucide-react';
 import type {
+  ClassGroup,
+  GradeSubmissionMeta,
   Language,
   MasteryGrade,
   PrimaryLevelCode,
@@ -24,52 +33,201 @@ import {
   computePrimaryAnnualOutcome,
   computePrimaryTermResult,
   DECISION_META,
+  detectPrimaryLevelFromClass,
+  generateSmart1APRemark,
   getPrimarySubjectBreakdown,
   getPrimarySubjectRuleHint,
   getSubjectsForLevel,
   MASTERY_META,
   PRIMARY_LEVEL_LIST,
   PRIMARY_LEVEL_META,
+  getSubjectDomainsForLevel,
   round2,
 } from '../../data/algerianPrimaryRules';
 import { TERM_META } from '../../utils/pedagogy';
+import { getSchoolStageScope } from '../../data/educationLevels';
+import {
+  applyImportedRowToEval,
+  downloadPrimaryGradebookTemplate,
+  exportPrimaryGradebookExcel,
+  type GradebookExcelContext,
+  type ParsedStudentImportRow,
+} from '../../utils/primaryGradebookExcel';
+import { PrimaryGradebookExcelModal } from './PrimaryGradebookExcelModal';
 import { PrimaryReportCardModal } from './PrimaryReportCardModal';
 
 interface PrimaryEvaluationPanelProps {
   school: School;
   students: Student[];
+  classes?: ClassGroup[];
+  fixedClassId?: string;
+  mode?: 'admin' | 'teacher';
   primaryEvals: Record<string, PrimaryStudentEval>;
+  submittedClasses?: Record<string, GradeSubmissionMeta>;
   tamazightEnabled: boolean;
-  onToggleTamazight: () => void;
+  onToggleTamazight?: () => void;
   lang: Language;
   onUpdateEval: (studentId: string, updater: (prev: PrimaryStudentEval) => PrimaryStudentEval) => void;
-  onPublishLevelResults: (level: PrimaryLevelCode, term: TermKey) => void;
-  onSaveRemedialResults: (student: Student, scores: Record<string, number>) => void;
+  onToggleStudentPublish?: (studentId: string, term: TermKey) => void;
+  onPublishLevelResults?: (levelOrClassId: PrimaryLevelCode | string, term: TermKey) => void;
+  onSubmitForReview?: (classId: string, term: TermKey) => void;
+  onSaveRemedialResults?: (student: Student, scores: Record<string, number>) => void;
+  activeTerm?: TermKey;
+  onChangeTerm?: (term: TermKey) => void;
 }
 
 export const PrimaryEvaluationPanel: React.FC<PrimaryEvaluationPanelProps> = ({
   school,
   students,
+  classes = [],
+  fixedClassId,
+  mode = 'admin',
   primaryEvals,
+  submittedClasses = {},
   tamazightEnabled,
   onToggleTamazight,
   lang,
   onUpdateEval,
+  onToggleStudentPublish,
   onPublishLevelResults,
+  onSubmitForReview,
   onSaveRemedialResults,
+  activeTerm,
+  onChangeTerm,
 }) => {
-  const [selectedLevel, setSelectedLevel] = useState<PrimaryLevelCode>('3ap');
-  const [selectedTerm, setSelectedTerm] = useState<TermKey>('t3');
+  const fixedClass = fixedClassId
+    ? classes.find((c) => c.id === fixedClassId)
+    : undefined;
+  const fixedLevel = fixedClass ? detectPrimaryLevelFromClass(fixedClass) : null;
+
+  const [selectedLevelState, setSelectedLevelState] = useState<PrimaryLevelCode>('3ap');
+  const [selectedTermState, setSelectedTermState] = useState<TermKey>('t1');
+  const [selectedClassFilter, setSelectedClassFilter] = useState<string>('all');
   const [previewStudent, setPreviewStudent] = useState<Student | null>(null);
   const [remedialStudent, setRemedialStudent] = useState<Student | null>(null);
   const [remedialDraft, setRemedialDraft] = useState<Record<string, string>>({});
+  const [showDomains, setShowDomains] = useState<boolean>(true);
+  const [excelImportOpen, setExcelImportOpen] = useState<boolean>(false);
+  const [excelNotice, setExcelNotice] = useState<string | null>(null);
+
+  const selectedLevel: PrimaryLevelCode = fixedLevel ?? selectedLevelState;
+  const selectedTerm: TermKey = activeTerm ?? selectedTermState;
+  const setSelectedTerm = (next: TermKey) => {
+    if (onChangeTerm) onChangeTerm(next);
+    else setSelectedTermState(next);
+  };
+
+  const levelClasses = useMemo(
+    () => classes.filter((c) => detectPrimaryLevelFromClass(c) === selectedLevel),
+    [classes, selectedLevel]
+  );
+
+  const effectiveClassFilter = useMemo(() => {
+    if (fixedClassId) return fixedClassId;
+    if (selectedClassFilter === 'all') return 'all';
+    return levelClasses.some((c) => c.id === selectedClassFilter) ? selectedClassFilter : 'all';
+  }, [fixedClassId, selectedClassFilter, levelClasses]);
+
+  const targetClassForScope = useMemo(() => {
+    if (fixedClass) return fixedClass;
+    if (effectiveClassFilter !== 'all') {
+      return levelClasses.find((c) => c.id === effectiveClassFilter);
+    }
+    return levelClasses.length === 1 ? levelClasses[0] : levelClasses[0];
+  }, [fixedClass, effectiveClassFilter, levelClasses]);
+
+  const scopeSubmissionMeta = targetClassForScope
+    ? submittedClasses[`${targetClassForScope.id}:${selectedTerm}`]
+    : undefined;
 
   const getEval = (st: Student): PrimaryStudentEval =>
     primaryEvals[st.id] ?? buildEmptyPrimaryEval(st, selectedLevel);
 
   const levelStudents = useMemo(() => {
-    return students.filter((st) => getEval(st).level === selectedLevel);
-  }, [students, primaryEvals, selectedLevel]);
+    if (fixedClassId) {
+      return students.filter((st) => st.classId === fixedClassId);
+    }
+    return students.filter((st) => {
+      if (effectiveClassFilter !== 'all' && st.classId !== effectiveClassFilter) {
+        return false;
+      }
+      const rec = primaryEvals[st.id];
+      if (rec) return rec.level === selectedLevel;
+      const cls = classes.find((c) => c.id === st.classId);
+      const detected =
+        detectPrimaryLevelFromClass(cls) ??
+        detectPrimaryLevelFromClass({
+          educationLevelAr: st.educationLevelAr,
+          educationLevelFr: st.educationLevelFr,
+        });
+      return detected === selectedLevel;
+    });
+  }, [students, primaryEvals, selectedLevel, fixedClassId, effectiveClassFilter, classes]);
+
+  const excelContext: GradebookExcelContext = useMemo(
+    () => ({
+      school,
+      classGroup: targetClassForScope,
+      level: selectedLevel,
+      term: selectedTerm,
+      students: levelStudents,
+      primaryEvals,
+      tamazightEnabled,
+      lang,
+    }),
+    [school, targetClassForScope, selectedLevel, selectedTerm, levelStudents, primaryEvals, tamazightEnabled, lang]
+  );
+
+  const showExcelFeedback = (msg: string) => {
+    setExcelNotice(msg);
+    window.setTimeout(() => {
+      setExcelNotice((curr) => (curr === msg ? null : curr));
+    }, 5000);
+  };
+
+  const handleDownloadTemplate = () => {
+    const fileName = downloadPrimaryGradebookTemplate(excelContext);
+    showExcelFeedback(
+      tr(
+        lang,
+        `تم تحميل نموذج الحجز المخصّص بنجاح: ${fileName}`,
+        `Modèle téléchargé : ${fileName}`,
+        `Template downloaded: ${fileName}`
+      )
+    );
+  };
+
+  const handleExportGradebook = () => {
+    const fileName = exportPrimaryGradebookExcel(excelContext);
+    showExcelFeedback(
+      tr(
+        lang,
+        `تم تصدير كشف نقاط الفوج والمعدلات بنجاح: ${fileName}`,
+        `Export Excel réussi : ${fileName}`,
+        `Gradebook exported: ${fileName}`
+      )
+    );
+  };
+
+  const handleConfirmExcelImport = (rows: ParsedStudentImportRow[]) => {
+    let importedStudents = 0;
+    rows.forEach((row) => {
+      if (!row.student) return;
+      const st = row.student;
+      onUpdateEval(st.id, (prev) =>
+        applyImportedRowToEval(prev, row, selectedLevel, selectedTerm, tamazightEnabled)
+      );
+      importedStudents += 1;
+    });
+    showExcelFeedback(
+      tr(
+        lang,
+        `تم استيراد نقاط ${importedStudents} تلميذ بنجاح وإعادة حساب الميادين والمعدلات تلقائياً.`,
+        `${importedStudents} élève(s) importé(s) — moyennes et décisions recalculées automatiquement.`,
+        `Imported grades for ${importedStudents} student(s) and recalculated all averages automatically.`
+      )
+    );
+  };
 
   const activeSubjects = useMemo(
     () => getSubjectsForLevel(selectedLevel, selectedTerm, tamazightEnabled),
@@ -137,7 +295,7 @@ export const PrimaryEvaluationPanel: React.FC<PrimaryEvaluationPanelProps> = ({
         numericScores[k] = Math.max(0, Math.min(10, parsed));
       }
     });
-    onSaveRemedialResults(remedialStudent, numericScores);
+    onSaveRemedialResults?.(remedialStudent, numericScores);
     setRemedialStudent(null);
   };
 
@@ -166,6 +324,33 @@ export const PrimaryEvaluationPanel: React.FC<PrimaryEvaluationPanelProps> = ({
   }, [remedialStudent, remedialDraft, primaryEvals, tamazightEnabled]);
 
   const levelMeta = PRIMARY_LEVEL_META[selectedLevel];
+  const stageScope = getSchoolStageScope(school);
+
+  if (stageScope === 'kindergarten_only') {
+    return (
+      <div className="rounded-3xl card-surface p-8 sm:p-10 text-center space-y-3 animate-fade-in">
+        <span className="w-12 h-12 rounded-2xl bg-teal-50 text-[#0F766E] border border-teal-200 flex items-center justify-center mx-auto">
+          <ClipboardCheck className="w-6 h-6" />
+        </span>
+        <h3 className="text-base sm:text-lg font-extrabold text-slate-900">
+          {tr(
+            lang,
+            'دفتر التعليم الابتدائي (1AP–5AP) غير مفعّل لهذه المؤسسة',
+            'Cahier de notes Primaire désactivé pour cet établissement',
+            'Primary Gradebook (1AP–5AP) is not enabled for this school'
+          )}
+        </h3>
+        <p className="text-xs sm:text-sm text-slate-600 max-w-xl mx-auto leading-relaxed">
+          {tr(
+            lang,
+            'نطاق هذه المؤسسة مضبوط حالياً على "رياض الأطفال وما قبل التمدرس فقط". لتفعيل مستويات 1AP إلى 5AP، يمكن للمشرف العام تعديل "الأطوار التربوية المعتمدة" من لوحة إدارة المنصة.',
+            'Cet établissement est configuré en mode « Crèche & Préscolaire uniquement ». Le Super Admin peut activer le Primaire depuis la gestion des écoles.',
+            'This institution is currently scoped to Kindergarten & Preschool Only. The Super Admin can enable Primary levels from the institution settings.'
+          )}
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -198,7 +383,21 @@ export const PrimaryEvaluationPanel: React.FC<PrimaryEvaluationPanelProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {(selectedLevel === '4ap' || selectedLevel === '5ap') && (
+            {selectedLevel !== '1ap' && (
+              <button
+                type="button"
+                onClick={() => setShowDomains((v) => !v)}
+                className={`h-10 px-3.5 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors ${
+                  showDomains
+                    ? 'bg-indigo-50 border-indigo-200 text-[#1E3A8A]'
+                    : 'bg-slate-50 border-slate-200 text-slate-600'
+                }`}
+              >
+                {showDomains ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                <span>{tr(lang, 'الميادين الفرعية', 'Domaines CC', 'Sub-domains')}</span>
+              </button>
+            )}
+            {(selectedLevel === '4ap' || selectedLevel === '5ap') && onToggleTamazight && (
               <button
                 type="button"
                 onClick={onToggleTamazight}
@@ -213,45 +412,224 @@ export const PrimaryEvaluationPanel: React.FC<PrimaryEvaluationPanelProps> = ({
                   : tr(lang, 'الأمازيغية: غير مفعّلة (11 مادة)', 'Tamazight : Non (11)', 'Tamazight: OFF (11)')}
               </button>
             )}
+
+            {mode === 'teacher' ? (
+              <button
+                type="button"
+                onClick={() => {
+                  if (targetClassForScope) {
+                    onSubmitForReview?.(targetClassForScope.id, selectedTerm);
+                  }
+                }}
+                disabled={!targetClassForScope || levelStudents.length === 0}
+                className="h-10 px-4 rounded-xl bg-[#1E3A8A] hover:bg-[#172554] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs disabled:opacity-40"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>
+                  {tr(
+                    lang,
+                    'حفظ وإرسال للإدارة للمراجعة',
+                    'Enregistrer & soumettre à la direction',
+                    'Save & Submit to Admin'
+                  )}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() =>
+                  onPublishLevelResults?.(fixedClassId ?? selectedLevel, selectedTerm)
+                }
+                disabled={levelStudents.length === 0}
+                className="h-10 px-4 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs disabled:opacity-40"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>
+                  {tr(
+                    lang,
+                    'نشر جماعي لكامل الفوج / المستوى',
+                    'Publier tout le groupe / niveau',
+                    'Publish All for Class/Level'
+                  )}
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Submission Status Banner for Admin & Teacher */}
+        {scopeSubmissionMeta && (
+          <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
+            <span className="inline-flex items-center gap-1.5 font-bold">
+              <Clock className="w-3.5 h-3.5 text-amber-600" />
+              {mode === 'teacher'
+                ? tr(
+                    lang,
+                    `تم إرسال نقاط ${TERM_META[selectedTerm].ar} للإدارة للمراجعة — في انتظار النشر للأولياء.`,
+                    `Notes ${TERM_META[selectedTerm].shortFr} soumises à la direction — en attente de publication.`,
+                    `${TERM_META[selectedTerm].en} grades submitted to admin — awaiting publication.`
+                  )
+                : tr(
+                    lang,
+                    `مُرسلة للمراجعة من طرف ${scopeSubmissionMeta.submittedByAr} (${TERM_META[selectedTerm].ar})`,
+                    `Soumis pour révision par ${scopeSubmissionMeta.submittedByFr} (${TERM_META[selectedTerm].shortFr})`,
+                    `Submitted for review by ${scopeSubmissionMeta.submittedByFr} (${TERM_META[selectedTerm].en})`
+                  )}
+            </span>
+          </div>
+        )}
+
+        {/* Gradebook Excel Action Bar (Scoped to Selected Class, Level & Trimester) */}
+        <div className="rounded-2xl bg-slate-50/90 border border-slate-200/90 p-3 flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 text-xs font-extrabold text-slate-700">
+            <span className="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+              <FileSpreadsheet className="w-4 h-4" />
+            </span>
+            <div className="min-w-0">
+              <span className="block text-slate-900">
+                {tr(
+                  lang,
+                  'أدوات Excel المخصّصة لدفتر الحجز',
+                  'Outils Excel dynamiques du cahier de notes',
+                  'Dynamic Gradebook Excel Tools'
+                )}
+              </span>
+              <span className="block text-[10px] font-semibold text-slate-500">
+                {targetClassForScope
+                  ? lang === 'ar'
+                    ? targetClassForScope.nameAr
+                    : targetClassForScope.nameFr
+                  : tr(lang, PRIMARY_LEVEL_META[selectedLevel].shortAr, PRIMARY_LEVEL_META[selectedLevel].shortFr, selectedLevel.toUpperCase())}{' '}
+                · {tr(lang, TERM_META[selectedTerm].ar, TERM_META[selectedTerm].fr, TERM_META[selectedTerm].en)} ·{' '}
+                {levelStudents.length} {tr(lang, 'تلميذ', 'élèves', 'students')}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => onPublishLevelResults(selectedLevel, selectedTerm)}
-              className="h-10 px-4 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs"
+              onClick={handleDownloadTemplate}
+              disabled={levelStudents.length === 0}
+              className="h-9 px-3.5 rounded-xl bg-white border border-slate-300 hover:border-[#1E3A8A] hover:bg-blue-50/60 text-slate-800 hover:text-[#1E3A8A] text-[11px] font-extrabold inline-flex items-center gap-1.5 transition-colors disabled:opacity-40"
             >
-              <Send className="w-3.5 h-3.5" />
+              <Download className="w-3.5 h-3.5" />
               <span>
                 {tr(
                   lang,
-                  'نشر النتائج وإشعار الأولياء',
-                  'Publier & Notifier les parents',
-                  'Publish & Notify Parents'
+                  'تحميل نموذج الحجز Excel',
+                  'Télécharger le modèle Excel',
+                  'Download Excel Template'
+                )}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setExcelImportOpen(true)}
+              disabled={levelStudents.length === 0}
+              className="h-9 px-3.5 rounded-xl bg-[#1E3A8A] hover:bg-[#172554] text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 shadow-2xs transition-colors disabled:opacity-40"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>
+                {tr(
+                  lang,
+                  'استيراد النقاط من Excel',
+                  'Importer notes Excel',
+                  'Import Grades from Excel'
+                )}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportGradebook}
+              disabled={levelStudents.length === 0}
+              className="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 shadow-2xs transition-colors disabled:opacity-40"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>
+                {tr(
+                  lang,
+                  'تصدير كشف الفوج Excel',
+                  'Exporter le relevé Excel',
+                  'Export Class Gradebook Excel'
                 )}
               </span>
             </button>
           </div>
         </div>
 
-        {/* Level Selector Pills (1AP - 5AP) & Trimester Switcher */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {PRIMARY_LEVEL_LIST.map((lvl) => {
-              const active = selectedLevel === lvl;
-              return (
-                <button
-                  key={lvl}
-                  type="button"
-                  onClick={() => setSelectedLevel(lvl)}
-                  className={`h-9 px-3.5 rounded-xl text-xs font-extrabold transition-all ${
-                    active
-                      ? 'bg-[#1E3A8A] text-white shadow-xs'
-                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                  }`}
-                >
-                  {tr(lang, PRIMARY_LEVEL_META[lvl].shortAr, PRIMARY_LEVEL_META[lvl].shortFr, lvl.toUpperCase())}
-                </button>
-              );
-            })}
+        {excelNotice && (
+          <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2 flex items-center justify-between gap-2 text-xs font-bold text-emerald-900 animate-fade-in">
+            <span className="inline-flex items-center gap-1.5 min-w-0">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span className="truncate">{excelNotice}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setExcelNotice(null)}
+              className="p-0.5 rounded hover:bg-emerald-100 text-emerald-700 shrink-0"
+              aria-label={tr(lang, 'إغلاق', 'Fermer', 'Dismiss')}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
+        )}
+
+        {/* Level Selector Pills (1AP - 5AP), Optional Class Filter & Trimester Switcher */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100">
+          {!fixedClass ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {PRIMARY_LEVEL_LIST.map((lvl) => {
+                const active = selectedLevel === lvl;
+                return (
+                  <button
+                    key={lvl}
+                    type="button"
+                    onClick={() => {
+                      setSelectedLevelState(lvl);
+                      setSelectedClassFilter('all');
+                    }}
+                    className={`h-9 px-3.5 rounded-xl text-xs font-extrabold transition-all ${
+                      active
+                        ? 'bg-[#1E3A8A] text-white shadow-xs'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {tr(lang, PRIMARY_LEVEL_META[lvl].shortAr, PRIMARY_LEVEL_META[lvl].shortFr, lvl.toUpperCase())}
+                  </button>
+                );
+              })}
+
+              {levelClasses.length > 1 && (
+                <select
+                  value={effectiveClassFilter}
+                  onChange={(e) => setSelectedClassFilter(e.target.value)}
+                  className="h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 outline-none focus:border-[#1E3A8A]"
+                  aria-label={tr(lang, 'تصفية حسب الفوج', 'Filtrer par groupe', 'Filter by class')}
+                >
+                  <option value="all">
+                    {tr(lang, 'كل الأفواج', 'Tous les groupes', 'All classes')}
+                  </option>
+                  {levelClasses.map((cls) => (
+                    <option key={cls.id} value={cls.id}>
+                      {lang === 'ar' ? cls.nameAr : cls.nameFr}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          ) : (
+            <div className="inline-flex items-center gap-2 text-xs font-extrabold text-[#1E3A8A]">
+              <span className="px-3 py-1 rounded-xl bg-[#1E3A8A]/10">
+                {lang === 'ar' ? fixedClass.nameAr : fixedClass.nameFr}
+              </span>
+              <span className="text-slate-500 font-semibold">
+                {tr(lang, 'حجز نقاط الأستاذ (لا يُنشر إلا بعد موافقة الإدارة)', 'Saisie enseignant (validation direction requise)', 'Teacher entry (Admin publishes)')}
+              </span>
+            </div>
+          )}
 
           <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 border border-slate-200/80">
             {(['t1', 't2', 't3'] as TermKey[]).map((tKey) => {
@@ -438,8 +816,8 @@ export const PrimaryEvaluationPanel: React.FC<PrimaryEvaluationPanelProps> = ({
                       )}
                     </>
                   )}
-                  <th className="py-3 px-3 text-center min-w-[130px]">
-                    {tr(lang, 'إجراءات', 'Actions', 'Actions')}
+                  <th className="py-3 px-3 text-center min-w-[165px]">
+                    {tr(lang, 'الحالة والإجراءات', 'Statut & Actions', 'Status & Actions')}
                   </th>
                 </tr>
               </thead>
@@ -449,11 +827,30 @@ export const PrimaryEvaluationPanel: React.FC<PrimaryEvaluationPanelProps> = ({
                   const termRes = computePrimaryTermResult(rec.level, selectedTerm, rec, tamazightEnabled);
                   const outcome = computePrimaryAnnualOutcome(rec.level, rec, tamazightEnabled);
                   const decInfo = DECISION_META[outcome.finalDecision];
+                  const isPublished = Boolean(rec.publishedTerms[selectedTerm]);
+                  const isSubmitted = Boolean(rec.teacherSubmittedTerms?.[selectedTerm] || scopeSubmissionMeta);
 
                   return (
                     <tr key={st.id} className="hover:bg-slate-50/60 transition-colors">
                       <td className="py-3 px-4 font-extrabold text-slate-900 sticky start-0 bg-white z-10">
-                        {lang === 'ar' ? st.fullNameAr : st.fullNameFr}
+                        <div className="space-y-1">
+                          <span className="block">{lang === 'ar' ? st.fullNameAr : st.fullNameFr}</span>
+                          {isPublished ? (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[9px] font-extrabold">
+                              <CheckCircle2 className="w-2.5 h-2.5" />
+                              {tr(lang, 'منشور للولي', 'Publié', 'Published')}
+                            </span>
+                          ) : isSubmitted ? (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[9px] font-extrabold">
+                              <Clock className="w-2.5 h-2.5" />
+                              {tr(lang, 'مُرسل للمراجعة', 'Soumis', 'Submitted')}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[9px] font-bold">
+                              {tr(lang, 'مسودة', 'Brouillon', 'Draft')}
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       {activeSubjects.map((s) => {
@@ -546,16 +943,31 @@ export const PrimaryEvaluationPanel: React.FC<PrimaryEvaluationPanelProps> = ({
                                 value={rec.masteryByTerm[selectedTerm]?.[s.id] ?? 'أ'}
                                 onChange={(e) => {
                                   const next = e.target.value as MasteryGrade;
-                                  onUpdateEval(st.id, (prev) => ({
-                                    ...prev,
-                                    masteryByTerm: {
-                                      ...prev.masteryByTerm,
-                                      [selectedTerm]: {
-                                        ...prev.masteryByTerm[selectedTerm],
-                                        [s.id]: next,
+                                  onUpdateEval(st.id, (prev) => {
+                                    const updatedMastery = {
+                                      ...prev.masteryByTerm[selectedTerm],
+                                      [s.id]: next,
+                                    };
+                                    const isManual = Boolean(
+                                      prev.generalRemarkManualByTerm?.[selectedTerm]
+                                    );
+                                    return {
+                                      ...prev,
+                                      masteryByTerm: {
+                                        ...prev.masteryByTerm,
+                                        [selectedTerm]: updatedMastery,
                                       },
-                                    },
-                                  }));
+                                      generalRemarkByTerm: isManual
+                                        ? prev.generalRemarkByTerm
+                                        : {
+                                            ...prev.generalRemarkByTerm,
+                                            [selectedTerm]: generateSmart1APRemark(
+                                              updatedMastery,
+                                              prev.exemptSubjectIds
+                                            ),
+                                          },
+                                    };
+                                  });
                                 }}
                                 className={`h-8 w-14 rounded-lg border text-center font-extrabold text-xs outline-none ${MASTERY_META[rec.masteryByTerm[selectedTerm]?.[s.id] ?? 'أ'].badgeClass}`}
                               >
@@ -643,42 +1055,124 @@ export const PrimaryEvaluationPanel: React.FC<PrimaryEvaluationPanelProps> = ({
                                 </span>
                               </div>
                             ) : (
-                              /* Languages & Mathematics: (CA + Exam) / 2 */
-                              <div className="inline-flex flex-col items-center gap-1 min-w-[100px]">
-                                <label className="flex items-center gap-1 text-[9px] font-bold text-slate-600">
-                                  <span className="w-7 text-start">{tr(lang, 'تقويم', 'CC', 'CA')}</span>
-                                  <input
-                                    type="number"
-                                    step="0.25"
-                                    min={0}
-                                    max={10}
-                                    value={breakdown.caScore ?? 0}
-                                    onChange={(e) => updateCa(Number(e.target.value) || 0)}
-                                    aria-label={`${s.displayNameAr} - ${tr(lang, 'التقويم المستمر', 'CC', 'CA')}`}
-                                    className="w-14 h-6.5 px-1 rounded-md border border-slate-200 bg-slate-50 text-center text-[11px] font-bold tabular-nums outline-none focus:border-[#1E3A8A] focus:bg-white"
-                                  />
-                                </label>
-                                <label className="flex items-center gap-1 text-[9px] font-bold text-slate-600">
-                                  <span className="w-7 text-start">{tr(lang, 'اختبار', 'Exam', 'Exam')}</span>
-                                  <input
-                                    type="number"
-                                    step="0.25"
-                                    min={0}
-                                    max={10}
-                                    value={breakdown.examScore ?? 0}
-                                    onChange={(e) => updateExam(Number(e.target.value) || 0)}
-                                    aria-label={`${s.displayNameAr} - ${tr(lang, 'نقطة الاختبار', 'Note examen', 'Exam score')}`}
-                                    className="w-14 h-6.5 px-1 rounded-md border border-blue-200 bg-blue-50/50 text-center text-[11px] font-bold tabular-nums outline-none focus:border-[#1E3A8A] focus:bg-white"
-                                  />
-                                </label>
-                                <span
-                                  className={`text-[10px] font-extrabold tabular-nums ${
-                                    (breakdown.subjectAverage ?? 0) < 5 ? 'text-red-600' : 'text-[#1E3A8A]'
-                                  }`}
-                                >
-                                  {tr(lang, 'المعدل:', 'Moy:', 'Avg:')} {(breakdown.subjectAverage ?? 0).toFixed(2)}
-                                </span>
-                              </div>
+                              /* Languages & Mathematics: (CA [avg of sub-domains] + Exam) / 2 */
+                              (() => {
+                                const domainDefs = getSubjectDomainsForLevel(selectedLevel, s.id);
+                                const domainValues = rec.caDomainScoresByTerm?.[selectedTerm]?.[s.id] ?? {};
+                                const updateDomain = (domainId: string, val: number) => {
+                                  const clamped = round2(Math.max(0, Math.min(10, val)));
+                                  onUpdateEval(st.id, (prev) => {
+                                    const prevTermDom = prev.caDomainScoresByTerm?.[selectedTerm] ?? {};
+                                    const prevSubjDom = prevTermDom[s.id] ?? {};
+                                    const nextSubjDom: Record<string, number> = {
+                                      ...prevSubjDom,
+                                      [domainId]: clamped,
+                                    };
+                                    const vals = domainDefs
+                                      .map((d) => nextSubjDom[d.id] ?? breakdown.caScore ?? 0)
+                                      .filter((n) => Number.isFinite(n));
+                                    const nextCa =
+                                      vals.length > 0
+                                        ? round2(vals.reduce((a, b) => a + b, 0) / vals.length)
+                                        : clamped;
+                                    const prevTermCa = prev.caScoresByTerm?.[selectedTerm] ?? {};
+                                    const prevTermExam = prev.examScoresByTerm?.[selectedTerm] ?? {};
+                                    const examVal = prevTermExam[s.id] ?? breakdown.examScore ?? 0;
+                                    const nextAvg = round2((nextCa + examVal) / 2);
+                                    return {
+                                      ...prev,
+                                      caDomainScoresByTerm: {
+                                        t1: prev.caDomainScoresByTerm?.t1 ?? {},
+                                        t2: prev.caDomainScoresByTerm?.t2 ?? {},
+                                        t3: prev.caDomainScoresByTerm?.t3 ?? {},
+                                        [selectedTerm]: {
+                                          ...prevTermDom,
+                                          [s.id]: nextSubjDom,
+                                        },
+                                      },
+                                      caScoresByTerm: {
+                                        t1: prev.caScoresByTerm?.t1 ?? {},
+                                        t2: prev.caScoresByTerm?.t2 ?? {},
+                                        t3: prev.caScoresByTerm?.t3 ?? {},
+                                        [selectedTerm]: { ...prevTermCa, [s.id]: nextCa },
+                                      },
+                                      scoresByTerm: {
+                                        ...prev.scoresByTerm,
+                                        [selectedTerm]: {
+                                          ...prev.scoresByTerm[selectedTerm],
+                                          [s.id]: nextAvg,
+                                        },
+                                      },
+                                    };
+                                  });
+                                };
+
+                                return (
+                                  <div className="inline-flex flex-col items-center gap-1 min-w-[116px]">
+                                    {showDomains && domainDefs.length > 0 && (
+                                      <div className="w-full space-y-0.5 rounded-lg bg-slate-50 border border-slate-200/80 p-1">
+                                        {domainDefs.map((dom) => (
+                                          <label
+                                            key={dom.id}
+                                            className="flex items-center justify-between gap-1 text-[8px] font-bold text-slate-500"
+                                            title={lang === 'ar' ? dom.nameAr : lang === 'en' ? dom.nameEn : dom.nameFr}
+                                          >
+                                            <span className="truncate max-w-[56px] text-start">
+                                              {lang === 'ar'
+                                                ? dom.nameAr.split(' ')[0]
+                                                : lang === 'en'
+                                                ? dom.nameEn.split(' ')[0]
+                                                : dom.nameFr.split(' ')[0]}
+                                            </span>
+                                            <input
+                                              type="number"
+                                              step="0.25"
+                                              min={0}
+                                              max={10}
+                                              value={domainValues[dom.id] ?? breakdown.caScore ?? 0}
+                                              onChange={(e) => updateDomain(dom.id, Number(e.target.value) || 0)}
+                                              className="w-11 h-5 px-1 rounded border border-slate-200 bg-white text-center text-[10px] font-bold tabular-nums outline-none focus:border-[#0D9488]"
+                                            />
+                                          </label>
+                                        ))}
+                                      </div>
+                                    )}
+                                    <label className="flex items-center gap-1 text-[9px] font-bold text-slate-600">
+                                      <span className="w-7 text-start">{tr(lang, 'تقويم', 'CC', 'CA')}</span>
+                                      <input
+                                        type="number"
+                                        step="0.25"
+                                        min={0}
+                                        max={10}
+                                        value={breakdown.caScore ?? 0}
+                                        onChange={(e) => updateCa(Number(e.target.value) || 0)}
+                                        aria-label={`${s.displayNameAr} - ${tr(lang, 'التقويم المستمر', 'CC', 'CA')}`}
+                                        className="w-14 h-6.5 px-1 rounded-md border border-slate-200 bg-slate-50 text-center text-[11px] font-bold tabular-nums outline-none focus:border-[#1E3A8A] focus:bg-white"
+                                      />
+                                    </label>
+                                    <label className="flex items-center gap-1 text-[9px] font-bold text-slate-600">
+                                      <span className="w-7 text-start">{tr(lang, 'اختبار', 'Exam', 'Exam')}</span>
+                                      <input
+                                        type="number"
+                                        step="0.25"
+                                        min={0}
+                                        max={10}
+                                        value={breakdown.examScore ?? 0}
+                                        onChange={(e) => updateExam(Number(e.target.value) || 0)}
+                                        aria-label={`${s.displayNameAr} - ${tr(lang, 'نقطة الاختبار', 'Note examen', 'Exam score')}`}
+                                        className="w-14 h-6.5 px-1 rounded-md border border-blue-200 bg-blue-50/50 text-center text-[11px] font-bold tabular-nums outline-none focus:border-[#1E3A8A] focus:bg-white"
+                                      />
+                                    </label>
+                                    <span
+                                      className={`text-[10px] font-extrabold tabular-nums ${
+                                        (breakdown.subjectAverage ?? 0) < 5 ? 'text-red-600' : 'text-[#1E3A8A]'
+                                      }`}
+                                    >
+                                      {tr(lang, 'المعدل:', 'Moy:', 'Avg:')} {(breakdown.subjectAverage ?? 0).toFixed(2)}
+                                    </span>
+                                  </div>
+                                );
+                              })()
                             )}
                           </td>
                         );
@@ -703,20 +1197,69 @@ export const PrimaryEvaluationPanel: React.FC<PrimaryEvaluationPanelProps> = ({
                               className="w-16 h-8 px-2 rounded-lg border border-slate-200 bg-slate-50 text-center font-bold tabular-nums"
                             />
                           </td>
-                          <td className="py-2.5 px-3">
-                            <input
-                              value={rec.generalRemarkByTerm[selectedTerm] ?? ''}
-                              onChange={(e) =>
-                                onUpdateEval(st.id, (prev) => ({
-                                  ...prev,
-                                  generalRemarkByTerm: {
-                                    ...prev.generalRemarkByTerm,
-                                    [selectedTerm]: e.target.value,
-                                  },
-                                }))
-                              }
-                              className="w-full h-8 px-2.5 rounded-lg border border-slate-200 bg-slate-50 text-[11px] text-slate-800 outline-none focus:bg-white focus:border-[#0D9488]"
-                            />
+                          <td className="py-2.5 px-3 min-w-[230px]">
+                            <div className="space-y-1">
+                              <input
+                                value={
+                                  rec.generalRemarkManualByTerm?.[selectedTerm]
+                                    ? rec.generalRemarkByTerm[selectedTerm] ?? ''
+                                    : rec.generalRemarkByTerm[selectedTerm] ||
+                                      generateSmart1APRemark(
+                                        rec.masteryByTerm[selectedTerm],
+                                        rec.exemptSubjectIds
+                                      )
+                                }
+                                onChange={(e) =>
+                                  onUpdateEval(st.id, (prev) => ({
+                                    ...prev,
+                                    generalRemarkByTerm: {
+                                      ...prev.generalRemarkByTerm,
+                                      [selectedTerm]: e.target.value,
+                                    },
+                                    generalRemarkManualByTerm: {
+                                      ...(prev.generalRemarkManualByTerm ?? {}),
+                                      [selectedTerm]: true,
+                                    },
+                                  }))
+                                }
+                                className="w-full h-8 px-2.5 rounded-lg border border-slate-200 bg-slate-50 text-[11px] text-slate-800 outline-none focus:bg-white focus:border-[#0D9488]"
+                              />
+                              <div className="flex items-center justify-between gap-1 text-[9px] px-0.5">
+                                {rec.generalRemarkManualByTerm?.[selectedTerm] ? (
+                                  <>
+                                    <span className="font-bold text-amber-700">
+                                      {tr(lang, 'ملاحظة مخصّصة يدوياً', 'Personnalisée', 'Custom')}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onUpdateEval(st.id, (prev) => ({
+                                          ...prev,
+                                          generalRemarkByTerm: {
+                                            ...prev.generalRemarkByTerm,
+                                            [selectedTerm]: generateSmart1APRemark(
+                                              prev.masteryByTerm[selectedTerm],
+                                              prev.exemptSubjectIds
+                                            ),
+                                          },
+                                          generalRemarkManualByTerm: {
+                                            ...(prev.generalRemarkManualByTerm ?? {}),
+                                            [selectedTerm]: false,
+                                          },
+                                        }))
+                                      }
+                                      className="font-extrabold text-[#1E3A8A] hover:underline"
+                                    >
+                                      {tr(lang, 'استعادة التلقائي', 'Auto', 'Reset Auto')}
+                                    </button>
+                                  </>
+                                ) : (
+                                  <span className="font-bold text-[#0F766E]">
+                                    {tr(lang, 'تلقائي حسب مستويات التملّك', 'Auto selon maîtrise', 'Auto from mastery')}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
                           </td>
                         </>
                       ) : (
@@ -745,7 +1288,35 @@ export const PrimaryEvaluationPanel: React.FC<PrimaryEvaluationPanelProps> = ({
                       )}
 
                       <td className="py-2.5 px-3 text-center">
-                        <div className="inline-flex items-center gap-1.5">
+                        <div className="inline-flex flex-wrap items-center justify-center gap-1.5">
+                          {mode === 'admin' && onToggleStudentPublish && (
+                            <button
+                              type="button"
+                              onClick={() => onToggleStudentPublish(st.id, selectedTerm)}
+                              className={`h-8 px-2.5 rounded-lg text-[10px] font-extrabold inline-flex items-center gap-1 transition-colors ${
+                                isPublished
+                                  ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200 border border-emerald-300'
+                                  : 'bg-[#0D9488] text-white hover:bg-[#0F766E]'
+                              }`}
+                              title={
+                                isPublished
+                                  ? tr(lang, 'سحب من الولي', 'Masquer au parent', 'Unpublish')
+                                  : tr(lang, 'نشر فردي للولي', 'Publier au parent', 'Publish to parent')
+                              }
+                            >
+                              {isPublished ? (
+                                <>
+                                  <EyeOff className="w-3 h-3" />
+                                  <span>{tr(lang, 'منشور ✓', 'Publié ✓', 'Published ✓')}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Send className="w-3 h-3" />
+                                  <span>{tr(lang, 'نشر للولي', 'Publier', 'Publish')}</span>
+                                </>
+                              )}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => setPreviewStudent(st)}
@@ -754,7 +1325,7 @@ export const PrimaryEvaluationPanel: React.FC<PrimaryEvaluationPanelProps> = ({
                             <Printer className="w-3.5 h-3.5" />
                             <span>{tr(lang, 'الكشف', 'Bulletin', 'Card')}</span>
                           </button>
-                          {selectedTerm === 't3' && outcome.remedialEligible && (
+                          {mode === 'admin' && selectedTerm === 't3' && outcome.remedialEligible && onSaveRemedialResults && (
                             <button
                               type="button"
                               onClick={() => openRemedialModal(st)}
@@ -781,10 +1352,30 @@ export const PrimaryEvaluationPanel: React.FC<PrimaryEvaluationPanelProps> = ({
         onClose={() => setPreviewStudent(null)}
         student={previewStudent}
         school={school}
+        classGroup={
+          previewStudent
+            ? classes.find((c) => c.id === previewStudent.classId) ?? targetClassForScope
+            : undefined
+        }
         record={previewStudent ? getEval(previewStudent) : null}
         term={selectedTerm}
         tamazightEnabled={tamazightEnabled}
         lang={lang}
+      />
+
+      {/* Interactive Class/Level/Trimester Excel Import Modal */}
+      <PrimaryGradebookExcelModal
+        open={excelImportOpen}
+        onClose={() => setExcelImportOpen(false)}
+        school={school}
+        classGroup={targetClassForScope}
+        level={selectedLevel}
+        term={selectedTerm}
+        students={levelStudents}
+        primaryEvals={primaryEvals}
+        tamazightEnabled={tamazightEnabled}
+        lang={lang}
+        onConfirmImport={handleConfirmExcelImport}
       />
 
       {/* Remedial Score Entry & Recalculation Modal */}

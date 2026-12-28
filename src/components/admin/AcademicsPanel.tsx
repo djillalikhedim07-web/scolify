@@ -1,22 +1,42 @@
 import React, { useMemo, useState } from 'react';
-import { Award, BookOpen, Calendar, Plus, Printer, ShieldOff, Trash2 } from 'lucide-react';
+import {
+  Award,
+  BookOpen,
+  Calendar,
+  CheckCircle2,
+  Clock,
+  Edit3,
+  EyeOff,
+  Plus,
+  Printer,
+  Send,
+  ShieldOff,
+  Trash2,
+} from 'lucide-react';
 import type {
   ClassGroup,
   CurriculumSubject,
   GradeEntry,
+  GradeSubmissionMeta,
   HomeworkAttachment,
   HomeworkItem,
   Language,
+  PrimaryLevelCode,
+  PrimaryStudentEval,
   PublishedClassMeta,
+  PublishedStudentReportMeta,
   School,
   Student,
   SubjectExemption,
   TermKey,
 } from '../../types';
-import { formatShortDate } from '../../i18n';
+import { formatShortDate, tr } from '../../i18n';
 import { computeAnnualSummary, computeReportCard, TERM_META } from '../../utils/pedagogy';
 import { Avatar } from '../Avatar';
 import { ReportCardModal } from '../ReportCardModal';
+import { PrimaryReportCardModal } from './PrimaryReportCardModal';
+import { PrimaryEvaluationPanel } from './PrimaryEvaluationPanel';
+import { GradebookPanel } from '../teacher/GradebookPanel';
 import {
   AttachmentChips,
   AttachmentPreviewModal,
@@ -25,6 +45,12 @@ import {
 import { ExcelToolsBar } from './ExcelToolsBar';
 import { exportRowsToExcel } from '../../utils/excel';
 import { getStudentOfficialId } from '../../utils/officialIds';
+import {
+  buildEmptyPrimaryEval,
+  computePrimaryTermResult,
+  detectPrimaryLevelFromClass,
+  PRIMARY_LEVEL_META,
+} from '../../data/algerianPrimaryRules';
 
 interface AcademicsPanelProps {
   school: School;
@@ -38,6 +64,28 @@ interface AcademicsPanelProps {
   activeTerm?: TermKey;
   onChangeTerm?: (term: TermKey) => void;
   publishedClasses: Record<string, PublishedClassMeta>;
+  publishedStudentReports?: Record<TermKey, Record<string, PublishedStudentReportMeta>>;
+  submittedClasses?: Record<string, GradeSubmissionMeta>;
+  primaryEvals?: Record<string, PrimaryStudentEval>;
+  tamazightEnabled?: boolean;
+  onToggleTamazight?: () => void;
+  onUpdatePrimaryEval?: (
+    studentId: string,
+    updater: (prev: PrimaryStudentEval) => PrimaryStudentEval
+  ) => void;
+  onTogglePrimaryStudentPublish?: (studentId: string, term: TermKey) => void;
+  onPublishPrimaryLevelResults?: (
+    levelOrClassId: PrimaryLevelCode | string,
+    term: TermKey
+  ) => void;
+  onSaveRemedialResults?: (student: Student, scores: Record<string, number>) => void;
+  onUpdateGradeEntry?: (
+    studentId: string,
+    subjectId: string,
+    patch: Partial<GradeEntry>
+  ) => void;
+  onToggleStudentReportPublish?: (studentId: string, term?: TermKey) => void;
+  onPublishClassGrades?: (classId: string, term?: TermKey) => void;
   lang: Language;
   onAddHomework: (item: Omit<HomeworkItem, 'id' | 'schoolId' | 'createdAt'>) => void;
   onDeleteHomework: (id: string) => void;
@@ -57,6 +105,18 @@ export const AcademicsPanel: React.FC<AcademicsPanelProps> = ({
   activeTerm = 't1',
   onChangeTerm,
   publishedClasses,
+  publishedStudentReports,
+  submittedClasses = {},
+  primaryEvals = {},
+  tamazightEnabled = false,
+  onToggleTamazight,
+  onUpdatePrimaryEval,
+  onTogglePrimaryStudentPublish,
+  onPublishPrimaryLevelResults,
+  onSaveRemedialResults,
+  onUpdateGradeEntry,
+  onToggleStudentReportPublish,
+  onPublishClassGrades,
   lang,
   onAddHomework,
   onDeleteHomework,
@@ -71,10 +131,19 @@ export const AcademicsPanel: React.FC<AcademicsPanelProps> = ({
   const [attachments, setAttachments] = useState<HomeworkAttachment[]>([]);
   const [previewAttachment, setPreviewAttachment] = useState<HomeworkAttachment | null>(null);
   const [reportStudent, setReportStudent] = useState<Student | null>(null);
+  const [primaryReportStudent, setPrimaryReportStudent] = useState<Student | null>(null);
+  const [interactiveGradebookOpen, setInteractiveGradebookOpen] = useState(false);
 
   const selectedClassId = classes.some((c) => c.id === classId)
     ? classId
     : classes[0]?.id ?? '';
+  const selectedClass = classes.find((c) => c.id === selectedClassId);
+  const selectedPrimaryLevel = detectPrimaryLevelFromClass(selectedClass);
+  const classStudents = useMemo(
+    () => students.filter((s) => s.classId === selectedClassId),
+    [students, selectedClassId]
+  );
+  const classSubmissionMeta = submittedClasses[`${selectedClassId}:${activeTerm}`];
 
   const classSubjects = useMemo(
     () =>
@@ -365,8 +434,107 @@ export const AcademicsPanel: React.FC<AcademicsPanelProps> = ({
                   </option>
                 ))}
               </select>
+              <button
+                type="button"
+                onClick={() => setInteractiveGradebookOpen((v) => !v)}
+                className={`h-9 px-3.5 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors ${
+                  interactiveGradebookOpen
+                    ? 'bg-[#1E3A8A] text-white border-[#1E3A8A]'
+                    : 'bg-indigo-50 text-[#1E3A8A] border-indigo-200 hover:bg-indigo-100'
+                }`}
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                <span>
+                  {interactiveGradebookOpen
+                    ? tr(lang, 'إخفاء دفتر التنقيط', 'Fermer la saisie', 'Close Gradebook')
+                    : tr(lang, 'حجز / تعديل النقاط', 'Saisir les notes', 'Enter / Edit Grades')}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={classStudents.length === 0}
+                onClick={() => {
+                  if (selectedPrimaryLevel && onPublishPrimaryLevelResults) {
+                    onPublishPrimaryLevelResults(selectedClassId, activeTerm);
+                  } else {
+                    onPublishClassGrades?.(selectedClassId, activeTerm);
+                  }
+                }}
+                className="h-9 px-4 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs disabled:opacity-40 whitespace-nowrap"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>
+                  {tr(
+                    lang,
+                    'نشر جماعي لكامل الفوج / المستوى',
+                    'Publier tout le groupe / niveau',
+                    'Publish All for Class/Level'
+                  )}
+                </span>
+              </button>
             </div>
           </div>
+
+          {classSubmissionMeta && (
+            <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 font-bold">
+              <span className="inline-flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-amber-600" />
+                {tr(
+                  lang,
+                  `تم إرسال نقاط هذا الفوج للمراجعة من طرف ${classSubmissionMeta.submittedByAr} (${TERM_META[activeTerm].ar}) — اضغط "نشر للولي" أو "نشر جماعي" لإتاحتها للأولياء.`,
+                  `Notes soumises par ${classSubmissionMeta.submittedByFr} (${TERM_META[activeTerm].shortFr}) — prêtes à être publiées.`,
+                  `Grades submitted by ${classSubmissionMeta.submittedByFr} (${TERM_META[activeTerm].en}) — ready to publish.`
+                )}
+              </span>
+            </div>
+          )}
+
+          {interactiveGradebookOpen && selectedClass && (
+            <div className="pt-3 border-t border-slate-100">
+              {selectedPrimaryLevel ? (
+                <PrimaryEvaluationPanel
+                  school={school}
+                  students={students}
+                  classes={classes}
+                  fixedClassId={selectedClass.id}
+                  mode="admin"
+                  primaryEvals={primaryEvals}
+                  submittedClasses={submittedClasses}
+                  tamazightEnabled={tamazightEnabled}
+                  onToggleTamazight={onToggleTamazight}
+                  lang={lang}
+                  activeTerm={activeTerm}
+                  onChangeTerm={onChangeTerm}
+                  onUpdateEval={(studentId, updater) => onUpdatePrimaryEval?.(studentId, updater)}
+                  onToggleStudentPublish={onTogglePrimaryStudentPublish}
+                  onPublishLevelResults={onPublishPrimaryLevelResults}
+                  onSaveRemedialResults={onSaveRemedialResults}
+                />
+              ) : (
+                <GradebookPanel
+                  school={school}
+                  classGroup={selectedClass}
+                  students={classStudents}
+                  subjects={classSubjects}
+                  exemptions={exemptions}
+                  gradebook={termGradebook?.[activeTerm] ?? gradebook}
+                  termGradebook={termGradebook}
+                  activeTerm={activeTerm}
+                  onChangeTerm={onChangeTerm}
+                  publishedMeta={publishedClasses[selectedClass.id]}
+                  publishedStudentReports={publishedStudentReports}
+                  submittedMeta={classSubmissionMeta}
+                  mode="admin"
+                  lang={lang}
+                  onUpdateGradeEntry={(stId, subjId, patch) =>
+                    onUpdateGradeEntry?.(stId, subjId, patch)
+                  }
+                  onToggleStudentPublish={onToggleStudentReportPublish}
+                  onPublishClassGrades={onPublishClassGrades}
+                />
+              )}
+            </div>
+          )}
 
           <ExcelToolsBar
             lang={lang}
@@ -452,93 +620,155 @@ export const AcademicsPanel: React.FC<AcademicsPanelProps> = ({
           />
         </div>
         <div className="divide-y divide-slate-100">
-          {students.map((st) => {
-            const cls = classes.find((c) => c.id === st.classId);
-            const card = getComputedCard(st);
-            const published = publishedClasses[st.classId];
-            const name = lang === 'ar' ? st.fullNameAr : st.fullNameFr;
-            return (
-              <div
-                key={st.id}
-                className="px-5 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <Avatar name={name} src={st.avatarUrl} size="sm" tone="navy" />
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="text-sm font-bold text-slate-900 truncate">{name}</p>
-                      <span
-                        dir="ltr"
-                        className="px-1.5 py-0.5 rounded bg-[#1E3A8A]/10 text-[#1E3A8A] font-mono text-[10px] font-bold shrink-0"
-                      >
-                        {getStudentOfficialId(st)}
-                      </span>
-                      {published && (
-                        <span className="px-2 py-0.5 rounded-full bg-[#0D9488]/12 text-[#0F766E] text-[10px] font-bold">
-                          {lang === 'ar' ? 'منشور' : 'Publié'}
+          {classStudents.length === 0 ? (
+            <p className="py-10 px-6 text-center text-sm text-slate-500">
+              {tr(lang, 'لا يوجد تلاميذ مسجلون في هذا الفوج حالياً.', 'Aucun élève dans ce groupe.', 'No students in this class yet.')}
+            </p>
+          ) : (
+            classStudents.map((st) => {
+              const cls = classes.find((c) => c.id === st.classId);
+              const primaryLvl = detectPrimaryLevelFromClass(cls);
+              const pEval = primaryLvl
+                ? primaryEvals[st.id] ?? buildEmptyPrimaryEval(st, primaryLvl)
+                : null;
+              const pTermRes =
+                primaryLvl && pEval
+                  ? computePrimaryTermResult(primaryLvl, activeTerm, pEval, tamazightEnabled)
+                  : null;
+              const card = getComputedCard(st);
+              const isPublished = primaryLvl
+                ? Boolean(pEval?.publishedTerms[activeTerm])
+                : Boolean(publishedStudentReports?.[activeTerm]?.[st.id]);
+              const isSubmitted = primaryLvl
+                ? Boolean(pEval?.teacherSubmittedTerms?.[activeTerm] || classSubmissionMeta)
+                : Boolean(classSubmissionMeta);
+              const name = lang === 'ar' ? st.fullNameAr : st.fullNameFr;
+
+              return (
+                <div
+                  key={st.id}
+                  className="px-5 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Avatar name={name} src={st.avatarUrl} size="sm" tone="navy" />
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-bold text-slate-900 truncate">{name}</p>
+                        <span
+                          dir="ltr"
+                          className="px-1.5 py-0.5 rounded bg-[#1E3A8A]/10 text-[#1E3A8A] font-mono text-[10px] font-bold shrink-0"
+                        >
+                          {getStudentOfficialId(st)}
                         </span>
-                      )}
-                      {card.exemptCount > 0 && (
-                        <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-bold">
-                          <ShieldOff className="w-2.5 h-2.5" />
-                          <span>
-                            {lang === 'ar' ? `${card.exemptCount} إعفاء` : `${card.exemptCount} disp.`}
+                        {isPublished ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
+                            <CheckCircle2 className="w-3 h-3" />
+                            {tr(lang, 'منشور للولي', 'Publié', 'Published')}
                           </span>
-                        </span>
-                      )}
+                        ) : isSubmitted ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-extrabold">
+                            <Clock className="w-3 h-3" />
+                            {tr(lang, 'مُرسل للمراجعة', 'Soumis', 'Submitted')}
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold">
+                            {tr(lang, 'قيد المراجعة', 'En révision', 'Draft')}
+                          </span>
+                        )}
+                        {!primaryLvl && card.exemptCount > 0 && (
+                          <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-bold">
+                            <ShieldOff className="w-2.5 h-2.5" />
+                            <span>
+                              {lang === 'ar' ? `${card.exemptCount} إعفاء` : `${card.exemptCount} disp.`}
+                            </span>
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-500 truncate">
+                        {cls ? (lang === 'ar' ? cls.nameAr : cls.nameFr) : ''}
+                        {primaryLvl ? ` · ${tr(lang, PRIMARY_LEVEL_META[primaryLvl].shortAr, PRIMARY_LEVEL_META[primaryLvl].shortFr, primaryLvl.toUpperCase())}` : ''}
+                      </p>
                     </div>
-                    <p className="text-xs text-slate-500 truncate">
-                      {cls ? (lang === 'ar' ? cls.nameAr : cls.nameFr) : ''}
-                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                    <div className="text-end me-1">
+                      <p className="text-[10px] font-semibold text-slate-500">
+                        {primaryLvl
+                          ? tr(lang, TERM_META[activeTerm].shortAr, TERM_META[activeTerm].shortFr, TERM_META[activeTerm].en)
+                          : card.hasNumeric
+                          ? lang === 'ar'
+                            ? `${TERM_META[activeTerm].shortAr} (م: ${card.totalCoeff})`
+                            : `${TERM_META[activeTerm].shortFr} (C.${card.totalCoeff})`
+                          : lang === 'ar'
+                          ? 'النمط'
+                          : 'Mode'}
+                      </p>
+                      <p className="text-base font-extrabold text-[#1E3A8A] tabular-nums">
+                        {primaryLvl
+                          ? primaryLvl === '1ap'
+                            ? tr(lang, 'تملّك (أ–د)', 'A–D', 'Mastery')
+                            : `${(pTermRes?.average ?? 0).toFixed(2)}/10`
+                          : card.hasNumeric
+                          ? `${card.average.toFixed(2)}/20`
+                          : lang === 'ar'
+                          ? 'وصفي'
+                          : 'Qualitatif'}
+                      </p>
+                      {!primaryLvl && activeTerm === 't3' && (() => {
+                        const ann = getAnnualSummary(st);
+                        if (!ann?.hasNumeric) return null;
+                        return (
+                          <div className="space-y-0.5">
+                            <p className="text-[10px] font-extrabold text-emerald-700 tabular-nums">
+                              {lang === 'ar'
+                                ? `السنوي: ${ann.annualAverage.toFixed(2)} (${ann.promoted ? 'ناجح' : 'دعم'})`
+                                : `Annuel : ${ann.annualAverage.toFixed(2)}`}
+                            </p>
+                            <p className="text-[9px] font-semibold text-slate-500 tabular-nums">
+                              {`T1: ${ann.t1Avg.toFixed(2)} · T2: ${ann.t2Avg.toFixed(2)} · T3: ${ann.t3Avg.toFixed(2)}`}
+                            </p>
+                          </div>
+                        );
+                      })()}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (primaryLvl && onTogglePrimaryStudentPublish) {
+                          onTogglePrimaryStudentPublish(st.id, activeTerm);
+                        } else {
+                          onToggleStudentReportPublish?.(st.id, activeTerm);
+                        }
+                      }}
+                      className={`h-9 px-3 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                        isPublished
+                          ? 'bg-emerald-100 text-emerald-800 border border-emerald-300 hover:bg-emerald-200'
+                          : 'bg-[#0D9488] text-white hover:bg-[#0F766E]'
+                      }`}
+                    >
+                      {isPublished ? <EyeOff className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />}
+                      <span>
+                        {isPublished
+                          ? tr(lang, 'منشور (سحب)', 'Publié (Masquer)', 'Published')
+                          : tr(lang, 'نشر للولي', 'Publier au parent', 'Publish')}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (primaryLvl) setPrimaryReportStudent(st);
+                        else setReportStudent(st);
+                      }}
+                      className="h-9 px-4 rounded-xl bg-[#1E3A8A] text-white text-xs font-bold hover:bg-[#172554] inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>{lang === 'ar' ? 'عرض وطباعة الكشف' : 'Bulletin PDF'}</span>
+                    </button>
                   </div>
                 </div>
-                <div className="flex items-center gap-4 shrink-0">
-                  <div className="text-end">
-                    <p className="text-[10px] font-semibold text-slate-500">
-                      {card.hasNumeric
-                        ? lang === 'ar'
-                          ? `${TERM_META[activeTerm].shortAr} (م: ${card.totalCoeff})`
-                          : `${TERM_META[activeTerm].shortFr} (C.${card.totalCoeff})`
-                        : lang === 'ar'
-                        ? 'النمط'
-                        : 'Mode'}
-                    </p>
-                    <p className="text-base font-extrabold text-[#1E3A8A] tabular-nums">
-                      {card.hasNumeric
-                        ? `${card.average.toFixed(2)}/20`
-                        : lang === 'ar'
-                        ? 'وصفي'
-                        : 'Qualitatif'}
-                    </p>
-                    {activeTerm === 't3' && (() => {
-                      const ann = getAnnualSummary(st);
-                      if (!ann?.hasNumeric) return null;
-                      return (
-                        <div className="space-y-0.5">
-                          <p className="text-[10px] font-extrabold text-emerald-700 tabular-nums">
-                            {lang === 'ar'
-                              ? `السنوي: ${ann.annualAverage.toFixed(2)} (${ann.promoted ? 'ناجح' : 'دعم'})`
-                              : `Annuel : ${ann.annualAverage.toFixed(2)}`}
-                          </p>
-                          <p className="text-[9px] font-semibold text-slate-500 tabular-nums">
-                            {`T1: ${ann.t1Avg.toFixed(2)} · T2: ${ann.t2Avg.toFixed(2)} · T3: ${ann.t3Avg.toFixed(2)}`}
-                          </p>
-                        </div>
-                      );
-                    })()}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setReportStudent(st)}
-                    className="h-9 px-4 rounded-xl bg-[#1E3A8A] text-white text-xs font-bold hover:bg-[#172554] inline-flex items-center gap-1.5 whitespace-nowrap"
-                  >
-                    <Printer className="w-3.5 h-3.5" />
-                    <span>{lang === 'ar' ? 'عرض وطباعة الكشف' : 'Bulletin PDF'}</span>
-                  </button>
-                </div>
-              </div>
-            );
-          })}
+              );
+            })
+          )}
         </div>
       </section>
       )}
@@ -560,6 +790,33 @@ export const AcademicsPanel: React.FC<AcademicsPanelProps> = ({
             ? `كشف النقاط — ${TERM_META[activeTerm].ar} 2026/2027`
             : `Bulletin scolaire — ${TERM_META[activeTerm].fr} (2026/2027)`
         }
+        lang={lang}
+      />
+
+      <PrimaryReportCardModal
+        open={!!primaryReportStudent}
+        onClose={() => setPrimaryReportStudent(null)}
+        student={primaryReportStudent}
+        school={school}
+        classGroup={
+          primaryReportStudent
+            ? classes.find((c) => c.id === primaryReportStudent.classId)
+            : undefined
+        }
+        record={
+          primaryReportStudent
+            ? (() => {
+                const cls = classes.find((c) => c.id === primaryReportStudent.classId);
+                const lvl = detectPrimaryLevelFromClass(cls) ?? '2ap';
+                return (
+                  primaryEvals[primaryReportStudent.id] ??
+                  buildEmptyPrimaryEval(primaryReportStudent, lvl)
+                );
+              })()
+            : null
+        }
+        term={activeTerm}
+        tamazightEnabled={tamazightEnabled}
         lang={lang}
       />
 

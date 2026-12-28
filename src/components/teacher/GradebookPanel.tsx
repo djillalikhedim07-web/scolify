@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
+  EyeOff,
   Lock,
   MessageSquareText,
   Printer,
@@ -14,8 +15,10 @@ import type {
   CurriculumSubject,
   GradeEntry,
   GradeLockConfig,
+  GradeSubmissionMeta,
   Language,
   PublishedClassMeta,
+  PublishedStudentReportMeta,
   QualitativeRating,
   School,
   Student,
@@ -49,13 +52,18 @@ interface GradebookPanelProps {
   onChangeTerm?: (term: TermKey) => void;
   gradeLockConfig?: GradeLockConfig;
   publishedMeta?: PublishedClassMeta;
+  publishedStudentReports?: Record<TermKey, Record<string, PublishedStudentReportMeta>>;
+  submittedMeta?: GradeSubmissionMeta;
+  mode?: 'admin' | 'teacher';
   lang: Language;
   onUpdateGradeEntry: (
     studentId: string,
     subjectId: string,
     patch: Partial<GradeEntry>
   ) => void;
-  onPublishClassGrades: (classId: string) => void;
+  onSubmitForReview?: (classId: string, term: TermKey) => void;
+  onToggleStudentPublish?: (studentId: string, term: TermKey) => void;
+  onPublishClassGrades?: (classId: string, term?: TermKey) => void;
 }
 
 export const GradebookPanel: React.FC<GradebookPanelProps> = ({
@@ -70,8 +78,13 @@ export const GradebookPanel: React.FC<GradebookPanelProps> = ({
   onChangeTerm,
   gradeLockConfig,
   publishedMeta,
+  publishedStudentReports,
+  submittedMeta,
+  mode = 'teacher',
   lang,
   onUpdateGradeEntry,
+  onSubmitForReview,
+  onToggleStudentPublish,
   onPublishClassGrades,
 }) => {
   const [remarkTarget, setRemarkTarget] = useState<{
@@ -248,30 +261,61 @@ export const GradebookPanel: React.FC<GradebookPanelProps> = ({
                       : `Publié (${formatShortDate(publishedMeta.publishedAt, lang)})`}
                   </span>
                 </span>
+              ) : submittedMeta ? (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold">
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>
+                    {lang === 'ar'
+                      ? 'مُرسل للإدارة للمراجعة'
+                      : 'Soumis à la direction'}
+                  </span>
+                </span>
               ) : (
-                <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold">
+                <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-bold">
                   {lang === 'ar' ? 'مسودة غير منشورة' : 'Brouillon non publié'}
                 </span>
               )}
             </div>
             <p className="text-xs text-slate-500">
-              {lang === 'ar'
+              {mode === 'teacher'
+                ? lang === 'ar'
+                  ? 'يتم حفظ النقاط وإرسالها للإدارة للمراجعة — الإدارة وحدها تنشر الكشوف لأولياء الأمور.'
+                  : 'Les notes sont soumises à la direction — seule la direction publie aux parents.'
+                : lang === 'ar'
                 ? 'يتم حساب المعدل الفصلي المرجح تلقائياً وتُستثنى المواد المعفاة من مجموع المعاملات فوراً.'
                 : 'La moyenne pondérée se calcule en temps réel en excluant automatiquement les dispenses.'}
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => onPublishClassGrades(classGroup.id)}
-            disabled={isLocked || orderedSubjects.length === 0 || students.length === 0}
-            className="h-11 px-5 rounded-xl bg-[#0D9488] text-white text-sm font-bold hover:bg-[#0F766E] inline-flex items-center justify-center gap-2 shadow-sm shrink-0 disabled:opacity-40"
-          >
-            <Send className="w-4 h-4" />
-            <span>
-              {lang === 'ar' ? 'حفظ ونشر كشوف النقاط' : 'Publier aux parents'}
-            </span>
-          </button>
+          {mode === 'teacher' ? (
+            <button
+              type="button"
+              onClick={() => onSubmitForReview?.(classGroup.id, activeTerm)}
+              disabled={isLocked || orderedSubjects.length === 0 || students.length === 0}
+              className="h-11 px-5 rounded-xl bg-[#1E3A8A] text-white text-sm font-bold hover:bg-[#172554] inline-flex items-center justify-center gap-2 shadow-sm shrink-0 disabled:opacity-40"
+            >
+              <Send className="w-4 h-4" />
+              <span>
+                {lang === 'ar'
+                  ? 'حفظ وإرسال للإدارة للمراجعة'
+                  : 'Soumettre à la direction'}
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onPublishClassGrades?.(classGroup.id, activeTerm)}
+              disabled={orderedSubjects.length === 0 || students.length === 0}
+              className="h-11 px-5 rounded-xl bg-[#0D9488] text-white text-sm font-bold hover:bg-[#0F766E] inline-flex items-center justify-center gap-2 shadow-sm shrink-0 disabled:opacity-40"
+            >
+              <Send className="w-4 h-4" />
+              <span>
+                {lang === 'ar'
+                  ? 'نشر جماعي لكامل الفوج'
+                  : 'Publier tout le groupe'}
+              </span>
+            </button>
+          )}
         </div>
 
         {orderedSubjects.length > 0 && (
@@ -472,14 +516,38 @@ export const GradebookPanel: React.FC<GradebookPanelProps> = ({
                               )}
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => setPreviewStudent(st)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-[#1E3A8A] hover:bg-slate-100 shrink-0"
-                            title={lang === 'ar' ? 'معاينة الكشف' : 'Aperçu bulletin'}
-                          >
-                            <Printer className="w-4 h-4" />
-                          </button>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {mode === 'admin' && onToggleStudentPublish && (() => {
+                              const stPub = Boolean(publishedStudentReports?.[activeTerm]?.[st.id]);
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => onToggleStudentPublish(st.id, activeTerm)}
+                                  className={`h-7 px-2 rounded-lg text-[10px] font-extrabold inline-flex items-center gap-1 transition-colors ${
+                                    stPub
+                                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                      : 'bg-[#0D9488] text-white hover:bg-[#0F766E]'
+                                  }`}
+                                  title={
+                                    stPub
+                                      ? lang === 'ar' ? 'سحب من الولي' : 'Masquer'
+                                      : lang === 'ar' ? 'نشر للولي' : 'Publier'
+                                  }
+                                >
+                                  {stPub ? <EyeOff className="w-3 h-3" /> : <Send className="w-3 h-3" />}
+                                  <span>{stPub ? (lang === 'ar' ? 'منشور' : 'Publié') : (lang === 'ar' ? 'نشر' : 'Publier')}</span>
+                                </button>
+                              );
+                            })()}
+                            <button
+                              type="button"
+                              onClick={() => setPreviewStudent(st)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-[#1E3A8A] hover:bg-slate-100 shrink-0"
+                              title={lang === 'ar' ? 'معاينة الكشف' : 'Aperçu bulletin'}
+                            >
+                              <Printer className="w-4 h-4" />
+                            </button>
+                          </div>
                         </div>
                       </td>
 

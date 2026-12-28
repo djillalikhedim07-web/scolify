@@ -21,5 +21,19 @@ export function useLocalStorage<T>(key: string, initialValue: T | (() => T)) {
     }
   }, [key, state]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== key || event.newValue === null) return;
+      try {
+        setState(JSON.parse(event.newValue) as T);
+      } catch {
+        // Ignore malformed external writes
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [key]);
+
   return [state, setState] as const;
 }

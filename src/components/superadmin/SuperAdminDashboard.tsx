@@ -10,6 +10,8 @@ import {
   CheckCircle2,
   Clock,
   Crown,
+  Edit3,
+  GraduationCap,
   Lock,
   MapPin,
   PauseCircle,
@@ -31,6 +33,7 @@ import {
   YAxis,
 } from 'recharts';
 import type {
+  EducationalStageScope,
   Language,
   PlanType,
   School,
@@ -41,6 +44,11 @@ import type {
 import { ALGERIAN_WILAYAS, formatDZD, formatShortDate, TRANSLATIONS } from '../../i18n';
 import { PLAN_ORDER, SAAS_PLANS } from '../../data/plans';
 import { CURRENT_OPEN_MONTH, FINANCE_MONTH_OPTIONS } from '../../data/financialArchiveData';
+import {
+  getSchoolStageScope,
+  getStageScopeMeta,
+  STAGE_SCOPE_OPTIONS,
+} from '../../data/educationLevels';
 import { SchoolBadge } from '../SchoolBadge';
 
 interface SuperAdminDashboardProps {
@@ -49,6 +57,7 @@ interface SuperAdminDashboardProps {
   superAdminSnapshots?: SuperAdminMonthlySnapshot[];
   lang: Language;
   onAddSchool: (school: Omit<School, 'id' | 'baselineOtherStudents' | 'baselineOtherGroups' | 'baselineOtherPresent' | 'baselineOtherRevenue' | 'revenueMultiplier'>) => void;
+  onUpdateSchool?: (schoolId: string, patch: Partial<School>) => void;
   onApproveSchool: (schoolId: string) => void;
   onSuspendSchool: (schoolId: string) => void;
   onDeleteSchool: (schoolId: string) => void;
@@ -63,6 +72,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   superAdminSnapshots = [],
   lang,
   onAddSchool,
+  onUpdateSchool,
   onApproveSchool,
   onSuspendSchool,
   onDeleteSchool,
@@ -76,10 +86,11 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   const [planFilter, setPlanFilter] = useState<'all' | PlanType>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | SchoolStatus>('all');
   const [modalOpen, setModalOpen] = useState(false);
+  const [editingSchool, setEditingSchool] = useState<School | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<School | null>(null);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
 
-  // Add School form state
+  // Add / Edit School form state
   const [nameAr, setNameAr] = useState('');
   const [nameFr, setNameFr] = useState('');
   const [wilayaCode, setWilayaCode] = useState('16');
@@ -88,6 +99,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   const [phone, setPhone] = useState('+213 55');
   const [plan, setPlan] = useState<PlanType>('pro');
   const [status, setStatus] = useState<SchoolStatus>('active');
+  const [educationalStage, setEducationalStage] = useState<EducationalStageScope>('both');
 
   const schoolStudentCount = (school: School) =>
     students.filter((s) => s.schoolId === school.id).length;
@@ -193,6 +205,37 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     });
   }, [schools, search, planFilter, statusFilter]);
 
+  const openCreateSchoolModal = () => {
+    setEditingSchool(null);
+    setNameAr('');
+    setNameFr('');
+    setWilayaCode('16');
+    setAddressAr('');
+    setDirectorAr('');
+    setPhone('+213 55');
+    setPlan('pro');
+    setStatus('active');
+    setEducationalStage('both');
+    setModalOpen(true);
+  };
+
+  const openEditSchoolModal = (sch: School) => {
+    const matchedWilaya =
+      ALGERIAN_WILAYAS.find((w) => w.ar === sch.wilayaAr || w.fr === sch.wilayaFr) ??
+      ALGERIAN_WILAYAS[0];
+    setEditingSchool(sch);
+    setNameAr(sch.nameAr);
+    setNameFr(sch.nameFr);
+    setWilayaCode(matchedWilaya.code);
+    setAddressAr(sch.addressAr);
+    setDirectorAr(sch.directorAr);
+    setPhone(sch.phone);
+    setPlan(sch.plan);
+    setStatus(sch.status);
+    setEducationalStage(getSchoolStageScope(sch));
+    setModalOpen(true);
+  };
+
   const handleAddSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!nameAr.trim() && !nameFr.trim()) return;
@@ -201,6 +244,29 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     const cleanFr = nameFr.trim() || nameAr.trim();
     const shortAr = cleanAr.split('—')[0].trim().slice(0, 18);
     const shortFr = cleanFr.split('—')[0].trim().slice(0, 18);
+
+    if (editingSchool) {
+      onUpdateSchool?.(editingSchool.id, {
+        nameAr: cleanAr,
+        nameFr: cleanFr,
+        shortNameAr: shortAr,
+        shortNameFr: shortFr,
+        wilayaAr: wilaya.ar,
+        wilayaFr: wilaya.fr,
+        addressAr: addressAr.trim() || wilaya.ar,
+        addressFr: addressAr.trim() || wilaya.fr,
+        phone: phone.trim() || editingSchool.phone,
+        directorAr: directorAr.trim() || editingSchool.directorAr,
+        directorFr: directorAr.trim() || editingSchool.directorFr,
+        plan,
+        monthlySaaSFee: SAAS_PLANS[plan].priceDZD,
+        educationalStage,
+      });
+      setEditingSchool(null);
+      setModalOpen(false);
+      return;
+    }
+
     const words = cleanFr.replace(/[^A-Za-z\s]/g, '').trim().split(/\s+/).filter(Boolean);
     const code =
       words.length >= 2
@@ -228,6 +294,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
       status,
       renewalDate: status === 'active' ? '2027-01-27' : '2026-12-27',
       accentColor,
+      educationalStage,
     });
 
     setNameAr('');
@@ -237,6 +304,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     setPhone('+213 55');
     setPlan('pro');
     setStatus('active');
+    setEducationalStage('both');
     setModalOpen(false);
   };
 
@@ -261,7 +329,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
 
         <button
           type="button"
-          onClick={() => setModalOpen(true)}
+          onClick={openCreateSchoolModal}
           className="inline-flex items-center justify-center gap-2 h-11 px-5 rounded-xl bg-[#0D9488] text-white text-sm font-bold hover:bg-[#0F766E] transition-colors shadow-sm self-start md:self-auto whitespace-nowrap shrink-0"
         >
           <Plus className="w-4 h-4 shrink-0" />
@@ -602,9 +670,19 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                           <div className="flex items-center gap-3">
                             <SchoolBadge school={sch} size="md" />
                             <div className="min-w-0">
-                              <p className="font-bold text-slate-900 truncate">
-                                {lang === 'ar' ? sch.nameAr : sch.nameFr}
-                              </p>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <p className="font-bold text-slate-900 truncate">
+                                  {lang === 'ar' ? sch.nameAr : sch.nameFr}
+                                </p>
+                                {(() => {
+                                  const sm = getStageScopeMeta(getSchoolStageScope(sch));
+                                  return (
+                                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold whitespace-nowrap ${sm.badgeClass}`}>
+                                      {lang === 'ar' ? sm.badgeAr : lang === 'en' ? sm.badgeEn : sm.badgeFr}
+                                    </span>
+                                  );
+                                })()}
+                              </div>
                               <p className="text-xs text-slate-500 truncate">
                                 {lang === 'ar' ? sch.directorAr : sch.directorFr} ·{' '}
                                 <span dir="ltr" className="tabular-nums">{sch.phone}</span>
@@ -707,6 +785,16 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
 
                             <button
                               type="button"
+                              onClick={() => openEditSchoolModal(sch)}
+                              title={lang === 'ar' ? 'تعديل المؤسسة والأطوار' : 'Modifier l’établissement'}
+                              aria-label={lang === 'ar' ? 'تعديل المؤسسة' : 'Modifier'}
+                              className="h-8 w-8 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-[#1E3A8A] transition-colors flex items-center justify-center shrink-0"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+
+                            <button
+                              type="button"
                               onClick={() => {
                                 setDeleteTarget(sch);
                                 setDeleteConfirmText('');
@@ -749,9 +837,19 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                       <div className="flex items-center gap-3 min-w-0">
                         <SchoolBadge school={sch} size="md" />
                         <div className="min-w-0">
-                          <p className="font-bold text-slate-900 truncate">
-                            {lang === 'ar' ? sch.nameAr : sch.nameFr}
-                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="font-bold text-slate-900 truncate">
+                              {lang === 'ar' ? sch.nameAr : sch.nameFr}
+                            </p>
+                            {(() => {
+                              const sm = getStageScopeMeta(getSchoolStageScope(sch));
+                              return (
+                                <span className={`px-2 py-0.5 rounded-full text-[9px] font-extrabold whitespace-nowrap ${sm.badgeClass}`}>
+                                  {lang === 'ar' ? sm.badgeAr : lang === 'en' ? sm.badgeEn : sm.badgeFr}
+                                </span>
+                              );
+                            })()}
+                          </div>
                           <p className="text-xs text-slate-500 truncate">
                             {lang === 'ar' ? sch.wilayaAr : sch.wilayaFr} · {schoolStudentCount(sch)}{' '}
                             {t.chart.studentsLabel}
@@ -826,6 +924,14 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                       </button>
                       <button
                         type="button"
+                        onClick={() => openEditSchoolModal(sch)}
+                        className="h-9 w-9 rounded-xl border border-slate-200 text-slate-600 flex items-center justify-center shrink-0"
+                        aria-label={lang === 'ar' ? 'تعديل المؤسسة' : 'Modifier'}
+                      >
+                        <Edit3 className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => {
                           setDeleteTarget(sch);
                           setDeleteConfirmText('');
@@ -856,11 +962,22 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
             className="w-full sm:max-w-lg max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-white shadow-2xl animate-slide-up"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 sticky top-0 bg-white">
-              <h3 className="text-lg font-bold text-slate-900">{t.modal.title}</h3>
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 sticky top-0 bg-white z-10">
+              <h3 className="text-lg font-bold text-slate-900">
+                {editingSchool
+                  ? lang === 'ar'
+                    ? 'تعديل بيانات المؤسسة والأطوار التربوية'
+                    : lang === 'en'
+                    ? 'Edit Institution & Educational Stages'
+                    : 'Modifier l’établissement & cycles'
+                  : t.modal.title}
+              </h3>
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
+                onClick={() => {
+                  setModalOpen(false);
+                  setEditingSchool(null);
+                }}
                 className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
               >
                 <X className="w-5 h-5" />
@@ -935,6 +1052,60 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                     className={`${inputClass} tabular-nums`}
                   />
                 </label>
+              </div>
+
+              {/* Educational Stages Scope Selector (Required) */}
+              <div className="space-y-2 pt-1">
+                <div className="flex items-center gap-1.5">
+                  <GraduationCap className="w-4 h-4 text-[#1E3A8A]" />
+                  <span className="text-xs font-extrabold text-slate-800">
+                    {lang === 'ar'
+                      ? 'الأطوار التربوية المعتمدة *'
+                      : lang === 'en'
+                      ? 'Educational Stages Scope *'
+                      : 'Cycles éducatifs autorisés *'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 gap-2">
+                  {STAGE_SCOPE_OPTIONS.map((opt) => {
+                    const selected = educationalStage === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setEducationalStage(opt.id)}
+                        className={`p-3 rounded-xl border text-start flex items-start justify-between gap-2 transition-all ${
+                          selected
+                            ? 'border-[#1E3A8A] bg-blue-50/70 ring-1 ring-[#1E3A8A]'
+                            : 'border-[#E2E8F0] hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                                selected ? 'border-[#1E3A8A]' : 'border-slate-300'
+                              }`}
+                            >
+                              {selected && (
+                                <span className="w-1.5 h-1.5 rounded-full bg-[#1E3A8A]" />
+                              )}
+                            </span>
+                            <p className="text-xs font-extrabold text-slate-900">
+                              {lang === 'ar' ? opt.titleAr : lang === 'en' ? opt.titleEn : opt.titleFr}
+                            </p>
+                          </div>
+                          <p className="text-[11px] text-slate-600 ps-5 leading-snug">
+                            {lang === 'ar' ? opt.descAr : lang === 'en' ? opt.descEn : opt.descFr}
+                          </p>
+                        </div>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${opt.badgeClass}`}>
+                          {opt.levelCount} {lang === 'ar' ? 'مستويات' : 'niv.'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               <div className="space-y-2">
